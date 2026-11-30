@@ -44,7 +44,8 @@ public static class Guard
         "IpRegistered", "IpRecordAdded", "IpValued", "IpCapitalized", "IpAmortizationRun", "IpImpaired", "IpDisposed", "IpRenewalScan",
         "EsopApplied", "EsopReviewed", "EsopVested", "VirtualDividendPaid",
         "DeviceRegistered", "ScanPacketCreated", "ScanAccepted", "ScanQuarantined", "ScanReviewResolved",
-        "QualityInspected", "LogisticsScanned", "SalesScanned"
+        "QualityInspected", "LogisticsScanned", "SalesScanned",
+        "BizRecorded", "BizStatusChanged"
     };
     private static readonly Dictionary<string, string> RoutineCategory = new()
     {
@@ -619,6 +620,18 @@ public static class Guard
                     if (rv.Count == 0) throw new GuardException("NoReview", "复核单不存在");
                     if (Pg.S(rv[0]["status"]) != "Open") throw new GuardException("AlreadyResolved", "复核已处理");
                     if (Ps("result") is not ("Approved" or "Rejected")) throw new GuardException("BadParams", "复核结果须为 Approved/Rejected");
+                    break;
+                }
+            case "BizRecorded":
+                {
+                    if (string.IsNullOrWhiteSpace(Ps("kind")) || string.IsNullOrWhiteSpace(Ps("title")))
+                        throw new GuardException("BadParams", "业务台账类别/标题必填");
+                    break;
+                }
+            case "BizStatusChanged":
+                {
+                    if (string.IsNullOrWhiteSpace(Ps("recordId")) || string.IsNullOrWhiteSpace(Ps("status")))
+                        throw new GuardException("BadParams", "台账记录/状态必填");
                     break;
                 }
             case "QualityInspected":

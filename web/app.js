@@ -209,17 +209,25 @@ function setupErr(msg) { $('setupMsg').className = 'msg err'; $('setupMsg').text
 fetch('/api/setup-status').then(r => r.json()).then(s => { if (s.founded) $('setupEntry').style.display = 'none'; }).catch(() => { });
 
 // ---------- 主框架 ----------
-const TABS = [
-  ['quick', '快捷'], ['dash', '总览'], ['cap', '股权结构'], ['res', '决议'], ['rules', '规则库'], ['div', '分红'],
-  ['pay', '薪酬'], ['fin', '财务'], ['erp', '资源'], ['scm', '采购'], ['groups', '群通知'], ['report', '举报处理'], ['ip', '知识产权'], ['esop', '员工持股'], ['scan', '扫码采集'], ['contract', '合同'], ['legal', '法务库'], ['module', '模块开关'], ['todo', '待办'], ['events', '事件流'],
-  ['submit', '操作员录入'], ['audit', '审计验真']
+const TAB_GROUPS = [
+  ['常用', [['quick', '快捷'], ['dash', '总览']]],
+  ['企业治理', [['todo', '待办'], ['cap', '股权结构'], ['events', '事件流'], ['res', '决议'], ['submit', '操作员录入'], ['rules', '规则库'], ['audit', '审计验真']]],
+  ['股东权益', [['div', '分红'], ['esop', '员工持股']]],
+  ['财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['fund', '资金管理'], ['budget', '预算管理']]],
+  ['经营业务', [['scm', '采购'], ['sales', '销售管理'], ['crm', '客户关系'], ['supply', '供应链'], ['contract', '合同'], ['project', '项目管理']]],
+  ['生产运营', [['erp', '资源总览'], ['prod', '生产管理'], ['stock', '库存管理'], ['quality', '质量管理'], ['logistics', '物流运输'], ['aftersale', '售后服务']]],
+  ['企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['ip', '知识产权'], ['admin', '行政办公']]],
+  ['法律监督', [['legal', '法务库'], ['report', '举报处理']]],
+  ['数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
+  ['系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
 ];
+const TABS = TAB_GROUPS.flatMap(g => g[1]);
 let curTab = 'dash';
 async function boot() {
   try { ME = await api('/api/me'); } catch { TOKEN = ''; localStorage.removeItem('equi_token'); return; }
   $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'block';
   $('userBox').innerHTML = `<b>${esc(ME.userId)}</b> · ${esc(ME.role)} ${ME.frozen ? '<span class="tag err">已冻结</span>' : ''} <button class="ghost" onclick="logout()">退出</button>`;
-  $('tabs').innerHTML = TABS.map(t => `<button id="tab-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('');
+  $('tabs').innerHTML = TAB_GROUPS.map(g => `<span class="navgroup">${g[0]}</span>` + g[1].map(t => `<button id="tab-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('')).join('');
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
 }
 function logout() { TOKEN = ''; localStorage.removeItem('equi_token'); location.reload(); }
@@ -229,6 +237,7 @@ async function openTab(t) {
   $('tab-' + t)?.classList.add('on');
   $('tabBody').innerHTML = '<p class="hint">加载中…</p>';
   try { await RENDER[t](); } catch (e) { $('tabBody').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  if (BIZ_EXTRA[t]) { try { $('tabBody').insertAdjacentHTML('beforeend', await bizSection(BIZ_EXTRA[t], '本菜单补充台账')); } catch (e) { } }
 }
 
 const RENDER = {
@@ -1009,6 +1018,170 @@ const TEMPLATES = {
   AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', password: 'N#12345', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' }
 };
 function evTemplate() { $('evPayload').value = JSON.stringify(TEMPLATES[$('evType').value], null, 2); }
+
+// ---------- 经营业务通用台账（37 菜单：新增领域页面 + 现有菜单补充面板） ----------
+const BIZ_FIELDS = {
+  customer: [['category', '客户分类'], ['credit', '信用额度', 'number'], ['contact', '联系人及方式']],
+  sales_quote: [['customer', '客户'], ['product', '产品'], ['price', '报价', 'number'], ['valid', '有效期']],
+  sales_order: [['customer', '客户'], ['contract', '关联合同号'], ['product', '产品'], ['qty', '数量', 'number'], ['price', '单价', 'number'], ['outbound', '出库单号'], ['invoice', '发票号'], ['ar', '应收单号']],
+  sales_return: [['order', '原订单号'], ['qty', '退货数量', 'number'], ['reason', '退货原因']],
+  sales_receipt: [['customer', '客户'], ['ar', '应收单号'], ['bank', '收款账户']],
+  warehouse: [['location', '库位'], ['keeper', '保管人']],
+  material: [['unit', '单位'], ['spec', '规格'], ['batch', '批次规则'], ['serial', '序列号规则']],
+  stock_move: [['type', '类型(入库/出库/调拨/冻结/解冻/报废)'], ['material', '物料'], ['warehouse', '仓库'], ['qty', '数量', 'number'], ['batch', '批次'], ['cost', '成本', 'number']],
+  stock_count: [['warehouse', '仓库'], ['material', '物料'], ['book', '账面数', 'number'], ['counted', '实盘数', 'number']],
+  stock_alert: [['material', '物料'], ['level', '预警线', 'number'], ['reason', '预警/冻结/损耗原因']],
+  bom: [['product', '产品'], ['components', '组件及用量'], ['route', '工艺路线/工序']],
+  prod_plan: [['product', '产品'], ['qty', '计划数量', 'number'], ['start', '计划开始'], ['end', '计划结束']],
+  prod_order: [['plan', '关联计划'], ['product', '产品'], ['qty', '数量', 'number'], ['process', '工序'], ['assignee', '任务分配'], ['progress', '进度%'], ['report', '报工/计件产量'], ['rework', '返工/报废'], ['cost', '生产成本', 'number']],
+  supplier: [['category', '分类'], ['qualification', '资质'], ['admit', '准入状态']],
+  supplier_quote: [['supplier', '供应商'], ['material', '物料'], ['price', '报价', 'number'], ['compare', '比价结论']],
+  supplier_eval: [['supplier', '供应商'], ['delivery', '交付跟踪'], ['quality', '质量评价'], ['risk', '供应风险']],
+  supplier_recon: [['supplier', '供应商'], ['ap', '应付单号'], ['diff', '对账差异', 'number']],
+  qc_standard: [['item', '检验项目'], ['index', '指标'], ['stage', '阶段(原料/过程/成品)']],
+  qc_record: [['stage', '阶段(原料/过程/成品)'], ['batch', '批次'], ['standard', '质检标准'], ['result', '结果(合格/不合格)'], ['inspector', '检验人']],
+  qc_nonconform: [['batch', '批次'], ['type', '类型(返工/复检/投诉/整改)'], ['action', '处理措施'], ['trace', '追溯记录']],
+  asset_card: [['category', '类别(设备/房产/车辆/办公)'], ['location', '地点'], ['keeper', '责任人'], ['value', '原值', 'number']],
+  asset_flow: [['asset', '资产编号'], ['type', '类型(领用/归还/调拨/盘点/维修/保养/报废/处置)'], ['detail', '说明']],
+  hr_record: [['employee', '员工'], ['type', '类型(入职/离职/调岗/晋升/编制)'], ['dept', '部门/岗位'], ['detail', '说明']],
+  attendance: [['employee', '员工'], ['period', '期间'], ['overtime', '加班时数', 'number'], ['leave', '休假天数', 'number']],
+  training: [['employee', '员工'], ['course', '培训/考核'], ['score', '成绩']],
+  tax_subject: [['identity', '纳税人身份'], ['taxes', '税种'], ['region', '地区电子税务局入口']],
+  tax_invoice: [['type', '进项/销项'], ['no', '发票号'], ['tax', '税额', 'number']],
+  tax_filing: [['period', '所属期'], ['tax', '税种'], ['status', '申报状态'], ['receipt', '税务机关回执'], ['paid', '完税凭证号']],
+  tax_risk: [['risk', '风险描述'], ['level', '等级']],
+  budget: [['scope', '范围(年度/部门/项目/采购/销售/生产/资金/人力)'], ['period', '期间'], ['amount', '预算额', 'number']],
+  budget_exec: [['budget', '预算编号'], ['actual', '实际额', 'number'], ['type', '类型(执行/差异/调整/超预算预警)']],
+  project: [['owner', '负责人'], ['members', '成员'], ['plan', '计划'], ['budget', '预算', 'number'], ['contract', '合同号'], ['accept', '验收状态']],
+  project_task: [['project', '项目编号'], ['task', '任务'], ['progress', '进度%'], ['cost', '成本', 'number'], ['pay', '收付款单号']],
+  carrier: [['name', '物流商'], ['route', '路线'], ['contact', '联系方式']],
+  transport_order: [['carrier', '物流商'], ['waybill', '运单号'], ['from', '发货地'], ['to', '收货地'], ['fee', '运费', 'number'], ['status', '状态(在途/签收/异常/逆向)']],
+  crm_follow: [['customer', '客户'], ['need', '需求'], ['quote', '报价历史'], ['next', '下次跟进']],
+  crm_complaint: [['customer', '客户'], ['issue', '投诉/售后问题'], ['satisfaction', '满意度']],
+  service_ticket: [['customer', '客户'], ['product', '产品/保修档案'], ['fault', '故障描述'], ['assignee', '服务人员'], ['type', '类型(维修/退换货/投诉)'], ['fee', '服务费用', 'number']],
+  bank_account: [['bank', '银行'], ['no', '账号'], ['balance', '余额', 'number']],
+  fund_flow: [['type', '类型(收款/付款/内部调拨/银行对账)'], ['account', '账户'], ['amount', '金额', 'number'], ['counter', '对方']],
+  fund_plan: [['period', '期间'], ['inflow', '预计流入', 'number'], ['outflow', '预计流出', 'number'], ['loan', '融资/还款计划'], ['risk', '资金风险']],
+  org_unit: [['type', '类型(法人/分公司/子公司/部门/岗位)'], ['parent', '上级'], ['head', '负责人']],
+  org_role: [['role', '角色'], ['scope', '数据访问范围'], ['grant', '审批授权']],
+  org_security: [['type', '类型(MFA/会话/登录记录/异常登录/权限变更)'], ['account', '账号'], ['detail', '说明']],
+  sys_backup: [['type', '类型(备份/完整性验证/恢复/异地备份)'], ['target', '对象'], ['result', '结果']],
+  sys_key: [['key', '密钥标识'], ['action', '管理/轮换'], ['detail', '说明']],
+  sys_data: [['type', '类型(导入/导出/迁移/保留策略/归档)'], ['scope', '范围'], ['detail', '说明']],
+  sys_log: [['type', '类型(运行日志/安全事件/灾备演练/完整性检查)'], ['detail', '记录']],
+  report_snapshot: [['scope', '范围(总报表/收入利润/成本/现金流/采购/销售/库存/生产/质量/人力/资产/税务/部门/项目/合并/自定义)'], ['period', '期间'], ['figure', '关键数值', 'number']],
+  admin_item: [['type', '类型(办公用品/行政采购/车辆/场地/印章证照/资质证书)'], ['detail', '说明'], ['expire', '证照到期日']],
+  admin_meeting: [['type', '类型(会议/纪要/出差/差旅)'], ['date', '日期'], ['detail', '内容']],
+  admin_approval: [['item', '行政事项'], ['result', '审批结果']],
+  todo_meta: [['todo', '待办编号'], ['priority', '优先级'], ['due', '截止时间'], ['owner', '责任人']],
+  todo_transfer: [['todo', '待办编号'], ['from', '转交自'], ['to', '转交至'], ['reason', '处理/超期说明']],
+  equity_pledge: [['shareholder', '股东'], ['type', '类型(质押/冻结/限制)'], ['qty', '涉及股数', 'number'], ['detail', '说明']],
+  equity_relation: [['subject', '主体'], ['relation', '实际控制人/最终受益人/多层级关系']],
+  equity_right: [['shareholder', '股东'], ['scope', '查阅范围'], ['at', '查阅时间']],
+  res_progress: [['res', '决议编号'], ['progress', '执行进度%'], ['valid', '有效期'], ['done', '完成情况']],
+  res_version: [['res', '决议编号'], ['type', '类型(变更/撤销)'], ['version', '历史版本']],
+  submit_draft: [['type', '类型(草稿/审核/退回/历史导入)'], ['ref', '关联单据'], ['detail', '说明']],
+  rule_meta: [['rule', '规则编号'], ['source', '来源'], ['maker', '制定人'], ['reviewer', '审核人'], ['effective', '生效/失效日期'], ['scope', '适用范围']],
+  div_payment: [['div', '分红方案'], ['shareholder', '股东'], ['paid', '支付状态'], ['voucher', '凭证号']],
+  audit_report: [['scope', '审计范围'], ['level', '风险等级'], ['result', '结论'], ['repair', '受控修复记录']],
+  attendance_pay: [['employee', '员工'], ['period', '期间'], ['overtime', '加班', 'number'], ['piece', '工序计件单价'], ['deduct', '质量扣奖', 'number']],
+  expense_claim: [['employee', '报销人'], ['type', '费用类型'], ['amount', '金额', 'number'], ['voucher', '凭证']],
+  fund_transfer_fin: [['type', '类型(资金收支/内部调拨)'], ['amount', '金额', 'number'], ['account', '账户']],
+  fin_period: [['period', '会计期间'], ['type', '类型(结账/反结账/调整凭证/多法人合并)'], ['voucher', '凭证号']],
+  purchase_req: [['type', '类型(申请/计划/询价/比价/审批)'], ['material', '物料'], ['qty', '数量', 'number'], ['supplier', '供应商']],
+  purchase_return: [['order', '采购单号'], ['type', '类型(退货/发票/付款/交付评价/异常)'], ['detail', '说明']],
+  notify_template: [['channel', '渠道'], ['template', '模板内容'], ['filter', '敏感字段过滤'], ['subscribe', '订阅规则']],
+  notify_retry: [['log', '发送记录'], ['status', '送达状态'], ['retry', '重试次数', 'number']],
+  investigation: [['complaint', '举报编号'], ['stage', '阶段(分配/取证/说明/回避/结论/整改复查)'], ['detail', '记录']],
+  ip_renewal: [['ip', '产权编号'], ['fee', '年费/续费', 'number'], ['due', '到期日']],
+  ip_license: [['ip', '产权编号'], ['type', '类型(许可/授权/转让/质押/争议/侵权)'], ['counter', '对方'], ['detail', '说明']],
+  esop_intent: [['employee', '员工'], ['type', '类型(意愿/资格/认购/缴款)'], ['amount', '金额', 'number']],
+  esop_vest: [['employee', '员工'], ['type', '类型(期权归属/虚拟股权/离职退出/回购转让)'], ['qty', '股数', 'number']],
+  scan_offline: [['device', '设备'], ['count', '缓存条数', 'number'], ['status', '补传状态']],
+  scan_label: [['type', '类型(产品/物料/工单/工序/批次)'], ['ref', '关联编号'], ['barcode', '条码']],
+  contract_milestone: [['contract', '合同编号'], ['type', '类型(履约/收付款/发票/交付/变更/续签/解除/到期/违约争议)'], ['progress', '进度%'], ['detail', '说明']],
+  legal_case: [['type', '类型(诉讼/仲裁/行政处罚/劳动争议/合同纠纷/知识产权纠纷)'], ['caseNo', '案号'], ['stage', '阶段'], ['detail', '进展']],
+  legal_opinion: [['type', '类型(意见书/函件/律师顾问)'], ['lawyer', '律师/顾问'], ['detail', '内容']],
+  module_meta: [['module', '模块'], ['type', '类型(依赖/初始化/迁移/版本/权限/保留策略/升级兼容)'], ['detail', '说明']],
+};
+const BIZ_STATUS = ['待处理', '进行中', '待审批', '已完成', '已关闭'];
+const MENU_BIZ = {
+  sales: ['customer', 'sales_quote', 'sales_order', 'sales_return', 'sales_receipt'],
+  stock: ['warehouse', 'material', 'stock_move', 'stock_count', 'stock_alert'],
+  prod: ['bom', 'prod_plan', 'prod_order'],
+  supply: ['supplier', 'supplier_quote', 'supplier_eval', 'supplier_recon'],
+  quality: ['qc_standard', 'qc_record', 'qc_nonconform'],
+  asset: ['asset_card', 'asset_flow'],
+  hr: ['hr_record', 'attendance', 'training'],
+  tax: ['tax_subject', 'tax_invoice', 'tax_filing', 'tax_risk'],
+  budget: ['budget', 'budget_exec'],
+  project: ['project', 'project_task'],
+  logistics: ['carrier', 'transport_order'],
+  crm: ['crm_follow', 'crm_complaint'],
+  aftersale: ['service_ticket'],
+  fund: ['bank_account', 'fund_flow', 'fund_plan'],
+  org: ['org_unit', 'org_role', 'org_security'],
+  syssec: ['sys_backup', 'sys_key', 'sys_data', 'sys_log'],
+  analytics: ['report_snapshot'],
+  admin: ['admin_item', 'admin_meeting', 'admin_approval'],
+};
+const BIZ_EXTRA = {
+  todo: ['todo_meta', 'todo_transfer'], cap: ['equity_pledge', 'equity_relation', 'equity_right'],
+  res: ['res_progress', 'res_version'], submit: ['submit_draft'], rules: ['rule_meta'], div: ['div_payment'],
+  audit: ['audit_report'], pay: ['attendance_pay'], fin: ['expense_claim', 'fund_transfer_fin', 'fin_period'],
+  scm: ['purchase_req', 'purchase_return'], groups: ['notify_template', 'notify_retry'], report: ['investigation'],
+  ip: ['ip_renewal', 'ip_license'], esop: ['esop_intent', 'esop_vest'], scan: ['scan_offline', 'scan_label'],
+  contract: ['contract_milestone'], legal: ['legal_case', 'legal_opinion'], module: ['module_meta'],
+};
+const BIZ_CN = { customer: '客户档案', sales_quote: '销售报价', sales_order: '销售订单', sales_return: '销售退货', sales_receipt: '销售收款', warehouse: '仓库库位', material: '物料商品档案', stock_move: '出入库/调拨/冻结/报废', stock_count: '库存盘点', stock_alert: '库存预警', bom: 'BOM/工艺路线', prod_plan: '生产计划', prod_order: '生产订单/工单/报工', supplier: '供应商档案/准入', supplier_quote: '供应商报价/比价', supplier_eval: '供应商评价/交付/风险', supplier_recon: '供应商对账/应付', qc_standard: '质检标准/项目', qc_record: '检验记录', qc_nonconform: '不合格品/整改/追溯', asset_card: '资产档案', asset_flow: '资产领用/调拨/盘点/维修/处置', hr_record: '人事变动/编制', attendance: '考勤休假', training: '培训考核', tax_subject: '纳税主体/税种', tax_invoice: '发票/进销项', tax_filing: '申报/回执/完税', tax_risk: '税务风险', budget: '预算编制/审批', budget_exec: '预算执行/差异/调整', project: '项目档案/立项/验收', project_task: '项目任务/成本/收付款', carrier: '物流商档案', transport_order: '运输订单/运单/签收', crm_follow: '客户跟进/需求', crm_complaint: '客户投诉/满意度', service_ticket: '售后工单/保修/维修', bank_account: '银行账户', fund_flow: '资金收付/调拨/对账', fund_plan: '资金计划/现金流预测/融资', org_unit: '组织/法人/部门/岗位', org_role: '角色权限/数据范围', org_security: '登录安全/会话/权限审计', sys_backup: '备份/验证/恢复/异地', sys_key: '密钥管理/轮换', sys_data: '导入导出/迁移/归档', sys_log: '运行日志/安全事件/演练', report_snapshot: '经营报表/分析/导出', admin_item: '办公用品/车辆/印章证照', admin_meeting: '会议/出差差旅', admin_approval: '行政事项审批', todo_meta: '优先级/截止/责任人', todo_transfer: '处理/转交/超期记录', equity_pledge: '质押/冻结/限制', equity_relation: '实控人/受益人/多层级', equity_right: '知情权查阅记录', res_progress: '执行进度/有效期', res_version: '变更/撤销/历史版本', submit_draft: '草稿/审核/退回/导入', rule_meta: '规则来源/版本/适用范围', div_payment: '分红支付/凭证', audit_report: '审计报告/风险/历史', attendance_pay: '考勤/计件单价/扣奖', expense_claim: '费用报销', fund_transfer_fin: '资金收支/调拨', fin_period: '结账/反结账/调整/合并', purchase_req: '采购申请/计划/询价/审批', purchase_return: '退货/发票/付款/评价', notify_template: '通知模板/订阅/过滤', notify_retry: '失败重试/送达状态', investigation: '调查取证/回避/结论/整改', ip_renewal: '续费/年费提醒', ip_license: '许可/转让/质押/争议', esop_intent: '入股意愿/资格/缴款', esop_vest: '归属/虚拟股/退出回购', scan_offline: '离线缓存/断网补传', scan_label: '条码/标识生成', contract_milestone: '履约/收付款/变更/到期/违约', legal_case: '诉讼/仲裁/处罚/纠纷', legal_opinion: '意见书/函件/顾问', module_meta: '依赖/迁移/版本/保留策略' };
+async function bizRows(kind) { const j = await api('/api/biz?kind=' + encodeURIComponent(kind)); return j.rows || []; }
+function bizForm(kind) {
+  const f = BIZ_FIELDS[kind] || [];
+  return `<details class="panel"><summary>登记${BIZ_CN[kind] || kind}</summary><form id="bf-${kind}" onsubmit="bizSubmit(event,'${kind}')">
+    <p><input name="title" placeholder="标题/摘要" required style="width:100%"></p>
+    <p class="row"><input name="refId" placeholder="关联编号(订单/员工/合同等)" style="flex:1"><input name="owner" placeholder="责任人" style="flex:1"><select name="priority"><option>高</option><option selected>中</option><option>低</option></select><input name="dueAt" type="date" title="截止时间"><input name="amount" type="number" step="0.01" placeholder="金额" style="width:110px"></p>
+    ${f.map(x => `<p><input name="data.${x[0]}" type="${x[2] || 'text'}" placeholder="${x[1]}" style="width:100%"></p>`).join('')}
+    <p class="row"><input name="links" placeholder="关联引用,逗号分隔(如 PO-1,EMP-1)" style="flex:1"><input name="note" placeholder="备注/凭证说明" style="flex:1"></p>
+    <p><button type="submit">提交入账（事件链留痕）</button></p></form></details>`;
+}
+async function bizSection(kinds, heading) {
+  let h = heading ? `<h3>${heading}</h3>` : '';
+  for (const k of kinds) {
+    const rows = await bizRows(k);
+    h += `<div class="panel"><h4>${BIZ_CN[k] || k} <span class="hint">${rows.length} 条</span></h4>`;
+    h += rows.length ? `<table><thead><tr><th>标题</th><th>关联</th><th>责任人</th><th>优先级</th><th>截止</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody>` + rows.map(r => `<tr>
+      <td>${esc(r.title)}<br><span class="hint">${esc(r.record_id)} · ${esc((r.at || '').slice(0, 10))}</span></td>
+      <td>${esc(r.ref_id || '')} ${(r.links || []).map(l => `<code class="hint">${esc(l)}</code>`).join(' ')}</td>
+      <td>${esc(r.owner)}</td><td>${esc(r.priority)}</td><td>${esc((r.due_at || '').slice(0, 10))}</td><td>${money(r.amount)}</td>
+      <td><span class="tag ${r.status === '已完成' ? 'ok' : r.status === '已关闭' ? 'dim' : 'warn'}">${esc(r.status)}</span></td>
+      <td><select onchange="bizStatus('${esc(r.record_id)}',this.value)">${BIZ_STATUS.map(s => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td></tr>`).join('') + '</tbody></table>' : '<p class="hint">暂无记录。</p>';
+    h += bizForm(k) + '</div>';
+  }
+  return h;
+}
+async function bizSubmit(ev, kind) {
+  ev.preventDefault();
+  const fd = new FormData(ev.target); const data = {};
+  const payload = { kind };
+  for (const [k, v] of fd.entries()) {
+    if (k.startsWith('data.')) data[k.slice(5)] = v; else payload[k] = v;
+  }
+  payload.data = data;
+  payload.links = (payload.links || '').split(',').map(s => s.trim()).filter(Boolean);
+  payload.amount = parseFloat(payload.amount || '0') || 0;
+  try { await api('/api/biz', 'POST', payload); ev.target.reset(); openTab(curTab); }
+  catch (e) { alert(e.message); }
+}
+async function bizStatus(recordId, status) {
+  try { await api('/api/biz-status', 'POST', { recordId, status, note: '' }); openTab(curTab); } catch (e) { alert(e.message); }
+}
+const BIZ_LINKS = { stock: ['erp'], prod: ['erp', 'scan'], quality: ['scan'], asset: ['erp', 'fin'], hr: ['pay'], tax: ['fin'], fund: ['fin'], sales: ['scm', 'contract'], supply: ['scm'], logistics: ['scan'], crm: ['sales'], aftersale: ['crm'], budget: ['fin'], project: ['contract'], analytics: ['dash'], org: ['module'], syssec: ['audit'], admin: ['scm'] };
+for (const [tab, kinds] of Object.entries(MENU_BIZ)) {
+  RENDER[tab] = async () => {
+    const links = (BIZ_LINKS[tab] || []).map(t => `<button class="ghost" onclick="openTab('${t}')">${TABS.find(x => x[0] === t)?.[1] || t}</button>`).join(' ');
+    $('tabBody').innerHTML = `<h2>${TABS.find(t => t[0] === tab)?.[1] || tab}</h2>` + (links ? `<p class="row">关联视图：${links}</p>` : '') + await bizSection(kinds, '');
+  };
+}
 
 // ---------- 商业授权阶段界面（注入包生效；干净包社区模式零影响） ----------
 let LIC = null;

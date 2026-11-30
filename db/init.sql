@@ -586,3 +586,14 @@ CREATE TABLE IF NOT EXISTS proj.license_state (
     activated_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
 );
 GRANT SELECT, INSERT, UPDATE ON proj.license_state TO equi_app;
+
+-- 经营业务通用台账（37 菜单新增领域与现有菜单补充内容；事件链驱动）
+CREATE TABLE IF NOT EXISTS proj.biz_records (
+    record_id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
+    data JSONB NOT NULL DEFAULT '{}', links JSONB NOT NULL DEFAULT '[]',
+    owner TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '中', due_at DATE,
+    amount NUMERIC(18,2) NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '待处理',
+    source_event_id UUID NOT NULL, at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_biz_kind ON proj.biz_records(kind, at DESC);
+GRANT SELECT, INSERT, UPDATE ON proj.biz_records TO equi_app;

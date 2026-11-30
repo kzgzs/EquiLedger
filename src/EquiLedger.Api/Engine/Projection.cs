@@ -243,6 +243,8 @@ public static partial class Projection
             case "ScanQuarantined": await ScanQuarantined(c); break;
             case "ScanReviewResolved": await ScanReviewResolved(c); break;
             case "QualityInspected": await QualityInspected(c); break;
+            case "BizRecorded": await BizRecorded(c); break;
+            case "BizStatusChanged": await BizStatusChanged(c); break;
             case "LogisticsScanned": await LogisticsScanned(c); break;
             case "SalesScanned": await SalesScanned(c); break;
             case "ShareTransfer": await ShareTransfer(c); break;

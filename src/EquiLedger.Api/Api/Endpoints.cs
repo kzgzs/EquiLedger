@@ -908,6 +908,50 @@ public static class Endpoints
             return Results.Json(new { ok, msg }, statusCode: ok ? 200 : 400);
         });
 
+        // ---------- 经营业务通用台账（37 菜单：新增领域 + 现有菜单补充内容） ----------
+        app.MapGet("/api/biz", async (HttpRequest req, string? kind, string? refId, int limit = 200) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = await conn.Rows(@"SELECT record_id,kind,ref_id,title,data,links,owner,priority,due_at,amount,note,status,source_event_id,at
+                FROM proj.biz_records WHERE (@k='' OR kind=@k) AND (@r='' OR ref_id=@r) ORDER BY at DESC LIMIT @l",
+                ("k", kind ?? ""), ("r", refId ?? ""), ("l", limit));
+            return Results.Json(new { rows = JRows(rows) });
+        });
+
+        app.MapPost("/api/biz", async (HttpRequest req, JsonObject body) =>
+        {
+            var caller = await Auth(req, db);
+            if (caller is null) return Deny("未登录");
+            if (caller.Role != "Operator") return Deny("仅操作员可登记经营台账");
+            var draft = new EventStore.Draft("BizRecorded", caller.UserId, null, body["evidence"] ?? new JsonArray(), body);
+            try
+            {
+                await using (var conn = db.App()) await Guard.Validate(conn, draft, caller);
+                var e = await store.Append(draft);
+                return Results.Json(new { ok = true, eventId = e.EventId, recordId = body["bizId"]?.GetValue<string>() ?? $"BIZ-{e.EventId}" });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 400); }
+        });
+
+        app.MapPost("/api/biz-status", async (HttpRequest req, JsonObject body) =>
+        {
+            var caller = await Auth(req, db);
+            if (caller is null) return Deny("未登录");
+            if (caller.Role != "Operator") return Deny("仅操作员可变更台账状态");
+            var draft = new EventStore.Draft("BizStatusChanged", caller.UserId, null, new JsonArray(), body);
+            try
+            {
+                await using (var conn = db.App()) await Guard.Validate(conn, draft, caller);
+                var e = await store.Append(draft);
+                return Results.Json(new { ok = true, eventId = e.EventId });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 400); }
+        });
+
         app.MapGet("/api/health", () => Results.Json(new { ok = true, service = "EquiLedger", time = DateTime.UtcNow }));
 
         // ---------- 设立状态（公开）：已设立则前端不再显示设立向导 ----------
