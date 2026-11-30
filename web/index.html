@@ -85,8 +85,9 @@
   <table id="wlTable"><thead><tr><th>收款账号</th><th>户名</th><th></th></tr></thead><tbody></tbody></table>
   <button class="ghost" onclick="addWl()">＋ 增加白名单账户</button>
 
-  <details style="margin:12px 0"><summary class="hint">高级：额外章程条款（JSON 数组，可空；合伙企业分配比例已按认缴自动生成）</summary>
-    <textarea id="extraRules" rows="5" placeholder='[ { "kind": "Charter.Inheritance", "params": { "mode": "Inherit" } } ]'></textarea>
+  <details style="margin:12px 0"><summary class="hint">高级：额外章程条款（可空；合伙企业分配比例已按认缴自动生成）</summary>
+    <div id="exRules"></div>
+    <button class="ghost" onclick="addExRule()">＋ 增加一条条款</button>
   </details>
 
   <button onclick="doSetup()">全体实名确认 · 设立入链</button>

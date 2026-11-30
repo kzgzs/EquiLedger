@@ -32,7 +32,7 @@ function table(cols, rows, fmt = {}) {
     h += '<tr>' + cols.map(c => {
       let v = r[c[0]];
       if (fmt[c[0]]) v = fmt[c[0]](v, r);
-      else if (v !== null && typeof v === 'object') v = '<pre>' + esc(JSON.stringify(v, null, 1)) + '</pre>';
+      else if (v !== null && typeof v === 'object') v = '<span class="hint">' + esc(human(v)) + '</span>';
       const num = typeof r[c[0]] === 'number' ? ' class="num"' : '';
       return `<td${num}>${v ?? ''}</td>`;
     }).join('') + '</tr>';
@@ -188,10 +188,7 @@ async function doSetup() {
     const total = holders.reduce((s, a) => s + a.subscribed, 0);
     if (total > 0) rules.push({ kind: 'Partnership.Allocation', params: { partners: holders.map(a => ({ partyId: a.partyId, ratio: Math.round(a.subscribed / total * 1000000) / 1000000, isNatural: true })) } });
   }
-  if ($('extraRules').value.trim()) {
-    try { const extra = JSON.parse($('extraRules').value); if (Array.isArray(extra)) rules.push(...extra); else return setupErr('高级条款须为 JSON 数组'); }
-    catch { return setupErr('高级条款 JSON 解析失败'); }
-  }
+  rules.push(...collectExRules());
   const payload = {
     company: { name, type: $('coType').value, registeredCapital: Number($('coCap').value) || 0, industryTags: $('coTags').value.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
     accounts, charterRules: rules,
@@ -442,12 +439,12 @@ const RENDER = {
     h += `<h3>无形资产会计账簿</h3>` + table([['asset_id', '资产'], ['ip_id', '关联产权'], ['name', '名称'], ['cost', '成本'], ['life_months', '寿命月'], ['accumulated_amort', '累计摊销'], ['impairment', '减值准备'], ['book_value', '账面价值'], ['status', '状态']], ias, {});
     h += `<div class="card"><h4>建立产权档案（操作员）</h4>
     <div class="row"><input id="ipId" placeholder="IP-1(可空)"><input id="ipName" placeholder="产权名称"><select id="ipCat">${Object.entries(IC).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="ipNo" placeholder="专利号/商标号/登记号"></div>
-    <div class="row"><input id="ipOwner" placeholder="权利人 partyId"><input id="ipCtrl" placeholder="实际控制主体"><input id="ipMode" placeholder="取得方式(自研/受让/许可)"><input id="ipAd" placeholder="取得日期 YYYY-MM-DD"></div>
+    <div class="row"><input id="ipOwner" placeholder="权利人编号（如 p-company）"><input id="ipCtrl" placeholder="实际控制主体"><input id="ipMode" placeholder="取得方式(自研/受让/许可)"><input id="ipAd" placeholder="取得日期 YYYY-MM-DD"></div>
     <div class="row"><input id="ipCost" placeholder="原始成本"><input id="ipFees" placeholder="相关费用"><input id="ipVu" placeholder="有效期 YYYY-MM-DD"><input id="ipRd" placeholder="续费日 YYYY-MM-DD"></div>
     <div class="row"><input type="file" id="ipFile"><span class="hint">证书/合同/登记文件</span><button onclick="regIp()">建档</button></div><p id="ipMsg" class="msg"></p></div>
     <div class="card"><h4>流转/争议/续费记录</h4>
-    <div class="row"><input id="irId" placeholder="产权编号"><select id="irKind"><option value="Transfer">转让</option><option value="License">授权许可</option><option value="Pledge">质押</option><option value="Dispute">争议</option><option value="Litigation">诉讼</option><option value="Renewal">续费</option><option value="StatusChange">状态变更</option><option value="Other">其他</option></select></div>
-    <div class="row"><textarea id="irDetail" placeholder='detail JSON 如 {"counterparty":"…","amount":10000} 或续费 {"validUntil":"2028-01-01"}' style="flex:1"></textarea></div>
+    <div class="row"><input id="irId" placeholder="产权编号"><select id="irKind" onchange="irFields()"><option value="Transfer">转让</option><option value="License">授权许可</option><option value="Pledge">质押</option><option value="Dispute">争议</option><option value="Litigation">诉讼</option><option value="Renewal">续费</option><option value="StatusChange">状态变更</option><option value="Other">其他</option></select></div>
+    <div id="irFields"></div>
     <div class="row"><input type="file" id="irFile"><button onclick="ipRecord()">追加记录</button><button class="ghost" onclick="ipValueForm()">评估登记</button></div><p id="irMsg" class="msg"></p></div>
     <div class="card"><h4>会计确认/摊销/减值/处置</h4>
     <div class="row"><input id="icIp" placeholder="产权编号"><input id="icCost" placeholder="入账成本"><input id="icLife" placeholder="寿命月"><select id="icPay"><option value="Bank">银行付</option><option value="AP">应付</option></select></div>
@@ -456,6 +453,7 @@ const RENDER = {
     <div class="row"><input id="idId" placeholder="处置资产ID"><input id="idProc" placeholder="处置收入"><button onclick="ipDispose()">处置</button><input type="file" id="iaFile"><span class="hint">摊销/减值/处置依据</span></div><p id="iaMsg" class="msg"></p></div>
     <div id="ipDetailBox"></div>`;
     $('tabBody').innerHTML = h;
+    irFields();
   },
   async esop() {
     const [ps, vds] = await Promise.all([api('/api/esop-plans'), api('/api/esop-dividends')]);
@@ -467,7 +465,7 @@ const RENDER = {
     h += `<div class="card"><h4>入股申请/激励方案（操作员代录）</h4>
     <div class="row"><input id="esId" placeholder="ESOP-1(可空)"><input id="esEm" placeholder="员工ID"><select id="esForm">${Object.entries(FC).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><select id="esOrigin"><option value="Voluntary">员工自愿</option><option value="CompanyGrant">公司激励</option></select></div>
     <div class="row"><input id="esQty" placeholder="数量(注册资本额/股数)"><input id="esRatio" placeholder="比例(0,1)虚拟/平台用"><input id="esPrice" placeholder="价格/行权价"><input id="esPP" placeholder="持股平台 partyId"></div>
-    <div class="row"><textarea id="esVest" placeholder='归属条件 JSON 如 {"serviceYears":3,"kpi":"…"}' style="flex:1"></textarea></div>
+    <div class="row"><input id="esVy" type="number" placeholder="归属服务年限(如3)" style="flex:1"><input id="esKpi" placeholder="业绩/其他归属条件(可空)" style="flex:2"></div>
     <div class="row"><input type="file" id="esFile"><button onclick="esopApply()">提交申请</button></div><p id="esMsg" class="msg"></p></div>
     <div class="card"><h4>资格审核 / 决议授予</h4>
     <div class="row"><input id="erId" placeholder="计划编号"><select id="erRes"><option value="Approved">通过</option><option value="Rejected">驳回</option></select><input id="erTxt" placeholder="审核意见(章程/决议/法律程序)" style="flex:1"><input type="file" id="erFile"><button onclick="esopReview()">审核</button></div>
@@ -492,8 +490,8 @@ const RENDER = {
     h += `<div class="card"><h4>注册设备（操作员）</h4><div class="row"><input id="dvId" placeholder="设备ID DEV-01"><input id="dvName" placeholder="名称"><select id="dvAd">${Object.entries(AD).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="dvDept" placeholder="部门"><input type="file" id="dvFile"><button onclick="regDevice()">注册</button></div>
     <div class="row"><input id="dvSecId" placeholder="设备ID"><button onclick="getSecret()">领取密钥(配置桥接器)</button><span id="dvSec" class="hint"></span></div><p id="dvMsg" class="msg"></p></div>
     <h3>业务包与条码（贴码打印）</h3>` + table([['packet_id', '包'], ['kind', '类型'], ['ref_id', '业务号'], ['barcode', '条码字符串'], ['status', '状态']], pk, { kind: v => KS[v] || v });
-    h += `<div class="card"><h4>生成业务包/贴码（操作员）</h4><div class="row"><input id="pkId" placeholder="PK-1(可空)"><select id="pkKind">${Object.entries(KS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="pkRef" placeholder="业务号(工单/物料/运单/订单)"></div>
-    <div class="row"><textarea id="pkPayload" placeholder='payload JSON：生产 {orderNo,completedQty,warehouse,employeeId,process}；质检 {batch,product,inspector,standard,result,qty,orderNo,warehouse,employeeId,process}；仓库 {materialId,warehouse,qty,unitCost|purpose|countedQty}；物流 {tracking,stage,batch}；销售 {orderId,customer,amount,materialId,warehouse,qty,employeeId}' style="flex:1"></textarea></div>
+    h += `<div class="card"><h4>生成业务包/贴码（操作员）</h4><div class="row"><input id="pkId" placeholder="PK-1(可空)"><select id="pkKind" onchange="pkFields()">${Object.entries(KS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="pkRef" placeholder="业务号(工单/物料/运单/订单)"></div>
+    <div id="pkFields"></div>
     <div class="row"><input type="file" id="pkFile"><button onclick="makePacket()">生成贴码</button><button class="ghost" onclick="printLabel()">打印标签(条码字符串+明细)</button></div><p id="pkMsg" class="msg"></p></div>
     <div class="card"><h4>试扫/桥接器自测（HMAC 签名）</h4><div class="row"><input id="scDev" placeholder="设备ID"><input id="scSec" placeholder="设备密钥"><input id="scCode" placeholder="条码字符串 EQL1|…" style="flex:1"><button onclick="testScan()">扫描上传</button></div><p id="scMsg" class="msg"></p></div>
     <h3>异常复核（操作员）</h3>` + table([['review_id', '复核'], ['packet_id', '包'], ['kind', '类型'], ['reason', '原因'], ['status', '状态'], ['result', '结果']], rv, { kind: v => KS[v] || v });
@@ -503,6 +501,7 @@ const RENDER = {
     h += `<h3>计件台账（进薪酬自动算）</h3>` + table([['id', '记录'], ['employee_id', '员工'], ['process', '工序'], ['qty', '合格数'], ['period', '期间'], ['order_no', '工单']], pc, {});
     h += `<h3>扫描留痕（最近200）</h3>` + table([['log_id', '留痕'], ['device_id', '设备'], ['result', '结果'], ['detail', '说明'], ['at', '时间']], lg, {});
     $('tabBody').innerHTML = h;
+    pkFields();
   },
   async contract() {
     const d = await api('/api/contracts');
@@ -534,12 +533,12 @@ const RENDER = {
   async submit() {
     if (ME.role !== 'Operator') { $('tabBody').innerHTML = '<div class="msg err">单一授权操作员模式：仅操作员可录入。决策在会议、计算在引擎、执行在一人、监督在全员。</div>'; return; }
     $('tabBody').innerHTML = `<h2>操作员录入（无决议不提交 · 无依据不生效 · 提交即推送工作群）</h2>
-    <p class="hint">标准流程：① 上传依据附件 → ② 录入会议决议 ResolutionRecorded（params 写清批准的事项与数字）→ ③ 提交业务事件并绑定决议编号（录入内容与决议自动一致性比对）。执行/采集类（实缴、收入、工资计算、流水导入等）凭依据直录。详见项目目录《唯一全面操作教程.md》。</p>
+    <p class="hint">标准流程：① 上传依据附件 → ② 录入会议决议（表单中填清批准的事项与数字）→ ③ 提交业务事件并绑定决议编号（录入内容与决议自动一致性比对）。执行/采集类（实缴、收入、工资计算、流水导入等）凭依据直录。所有输入项均为中文表单，无需任何代码。</p>
     <div class="grid2"><div>
-      <h3>1. 事件类型</h3><select id="evType" onchange="evTemplate()">${Object.keys(TEMPLATES).map(t => `<option value="${t}">${EVENT_CN[t] || t}（${t}）</option>`).join('')}</select>
+      <h3>1. 事件类型</h3><select id="evType" onchange="evTemplate()">${Object.keys(TEMPLATES).map(t => `<option value="${t}">${EVENT_CN[t] || t}</option>`).join('')}</select>
       <h3>2. 决议编号（执行/采集类可留空）</h3><input id="evRes" placeholder="如 RES-2026-001">
       <h3>3. 依据附件（上传自动入链存证）</h3><input type="file" id="evFile"><button class="blue" onclick="uploadEvidence()">上传依据</button><div id="evList" class="hint"></div>
-      <h3>4. 业务参数（数字由引擎计算，录入内容与决议一致性自动比对）</h3><textarea id="evPayload" rows="12"></textarea>
+      <h3>4. 业务参数（按中文提示填写，数字由引擎计算并与决议自动比对）</h3><div id="evFields"></div>
       <button onclick="submitEvent()">提交生效（入链 + 自动联动 + 推送）</button>
       <button class="warn" onclick="refuse()">一键拒绝违规指令并留痕（直达监事/全体股东）</button>
     </div><div><h3>提交结果 / 影响清单</h3><div id="evResult" class="msg"></div><div id="evImpacts"></div></div></div>`;
@@ -585,7 +584,7 @@ function derivHtml(c) {
   for (const r of c.derivation || []) h += `<div class="deriv"><b>${esc(r.step)}</b><div class="f">${esc(r.formula)}</div><div class="p">规则 ${esc(r.ruleRef)} · 依据 ${esc(r.policy)}</div></div>`;
   return h + '</div>';
 }
-function showJson(v) { $('modalTitle').textContent = '明细'; $('modalBody').innerHTML = '<pre>' + esc(JSON.stringify(v, null, 2)) + '</pre>'; $('modal').style.display = 'flex'; }
+function showJson(v) { $('modalTitle').textContent = '明细'; $('modalBody').innerHTML = humanHtml(v); $('modal').style.display = 'flex'; }
 function closeModal() { $('modal').style.display = 'none'; }
 
 async function vote() {
@@ -705,7 +704,7 @@ async function regIp() {
   } catch (e) { $('ipMsg').className = 'msg err'; $('ipMsg').textContent = e.message; }
 }
 async function ipRecord() {
-  try { await evPost('IpRecordAdded', { ipId: $('irId').value, kind: $('irKind').value, detail: JSON.parse($('irDetail').value || '{}') }, null, 'irFile', 'irMsg'); openTab('ip'); }
+  try { await evPost('IpRecordAdded', { ipId: $('irId').value, kind: $('irKind').value, detail: irCollect() }, null, 'irFile', 'irMsg'); openTab('ip'); }
   catch (e) { $('irMsg').className = 'msg err'; $('irMsg').textContent = e.message; }
 }
 function ipValueForm() {
@@ -745,7 +744,7 @@ async function esopApply() {
     await evPost('EsopApplied', {
       planId: $('esId').value, employeeId: $('esEm').value, form: $('esForm').value, origin: $('esOrigin').value,
       quantity: +$('esQty').value || 0, ratio: +$('esRatio').value || 0, price: +$('esPrice').value || 0,
-      platformParty: $('esPP').value, vesting: JSON.parse($('esVest').value || '{}')
+      platformParty: $('esPP').value, vesting: (() => { const v = {}; if ($('esVy').value !== '') v.serviceYears = Number($('esVy').value); if ($('esKpi').value.trim()) v.kpi = $('esKpi').value.trim(); return v; })()
     }, null, 'esFile', 'esMsg');
     openTab('esop');
   } catch (e) { $('esMsg').className = 'msg err'; $('esMsg').textContent = e.message; }
@@ -786,7 +785,7 @@ async function vpPaid() {
 async function esopPos() {
   try {
     const j = await api('/api/esop-positions?employeeId=' + encodeURIComponent($('epEm').value));
-    $('epBox').innerHTML = `<p class="hint">${esc(j.note)}</p>` + table([['plan_id', '计划'], ['form', '形式'], ['status', '状态'], ['granted_qty', '授予'], ['vested_qty', '归属'], ['exercised_qty', '行权']], j.plans, {}) + `<p class="muted">实股（直接/增资）：` + esc(JSON.stringify(j.direct)) + `</p>`;
+    $('epBox').innerHTML = `<p class="hint">${esc(j.note)}</p>` + table([['plan_id', '计划'], ['form', '形式'], ['status', '状态'], ['granted_qty', '授予'], ['vested_qty', '归属'], ['exercised_qty', '行权']], j.plans, {}) + `<p class="muted">实股（直接/增资）：` + esc(human(j.direct)) + `</p>`;
   } catch (e) { $('epBox').innerHTML = `<p class="msg err">${esc(e.message)}</p>`; }
 }
 async function regDevice() {
@@ -798,7 +797,7 @@ async function getSecret() {
   catch (e) { $('dvSec').textContent = e.message; }
 }
 async function makePacket() {
-  try { await evPost('ScanPacketCreated', { packetId: $('pkId').value, kind: $('pkKind').value, refId: $('pkRef').value, payload: JSON.parse($('pkPayload').value || '{}') }, null, 'pkFile', 'pkMsg'); openTab('scan'); }
+  try { await evPost('ScanPacketCreated', { packetId: $('pkId').value, kind: $('pkKind').value, refId: $('pkRef').value, payload: pkCollect() }, null, 'pkFile', 'pkMsg'); openTab('scan'); }
   catch (e) { $('pkMsg').className = 'msg err'; $('pkMsg').textContent = e.message; }
 }
 async function printLabel() {
@@ -806,7 +805,7 @@ async function printLabel() {
   const pk = (await api('/api/scan-packets')).find(x => x.packet_id === id);
   if (!pk) { alert('业务包不存在'); return; }
   const w = window.open('', '_blank');
-  w.document.write(`<html><head><title>标签 ${esc(pk.packet_id)}</title><style>body{font-family:monospace;padding:24px} .bc{font-size:22px;letter-spacing:1px;border:2px solid #000;padding:10px;margin:12px 0} table{border-collapse:collapse} td{border:1px solid #999;padding:4px 8px;font-size:12px}</style></head><body><h3>玄铁栈道 EquiLedger 业务标签</h3><div class="bc">${esc(pk.barcode)}</div><p>条码字符串请用标签软件/打印机驱动按 Code128 生成图形（常见扫描仪均可识读）；扫码后系统验真查重自动入账。</p><table>${Object.entries(pk.payload || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`).join('')}<tr><td>packet</td><td>${esc(pk.packet_id)}</td></tr></table></body></html>`);
+  w.document.write(`<html><head><title>标签 ${esc(pk.packet_id)}</title><style>body{font-family:monospace;padding:24px} .bc{font-size:22px;letter-spacing:1px;border:2px solid #000;padding:10px;margin:12px 0} table{border-collapse:collapse} td{border:1px solid #999;padding:4px 8px;font-size:12px}</style></head><body><h3>玄铁栈道 EquiLedger 业务标签</h3><div class="bc">${esc(pk.barcode)}</div><p>条码字符串请用标签软件/打印机驱动按 Code128 生成图形（常见扫描仪均可识读）；扫码后系统验真查重自动入账。</p><table>${Object.entries(pk.payload || {}).map(([k, v]) => `<tr><td>${esc(cnKey(k))}</td><td>${esc(typeof v === 'object' ? human(v) : String(v))}</td></tr>`).join('')}<tr><td>标签编号</td><td>${esc(pk.packet_id)}</td></tr></table></body></html>`);
   w.document.close(); w.print();
 }
 async function testScan() {
@@ -832,7 +831,7 @@ async function resolveReview() {
 }
 async function submitEvent() {
   try {
-    const j = await api('/api/events', 'POST', { type: $('evType').value, resolutionNo: $('evRes').value || null, payload: JSON.parse($('evPayload').value), evidence: evEvidence });
+    const j = await api('/api/events', 'POST', { type: $('evType').value, resolutionNo: $('evRes').value || null, payload: evCollect(), evidence: evEvidence });
     $('evResult').className = 'msg ok'; $('evResult').textContent = `已入链 seq=${j.seq}\n哈希 ${j.hash}`;
     $('evImpacts').innerHTML = '<h3>影响清单（自动传播，不可挑选）</h3>' + (j.impacts || []).map(i => `<div class="deriv">${esc(i)}</div>`).join('');
     evEvidence = []; $('evList').innerHTML = '';
@@ -848,7 +847,7 @@ async function doVerify() {
   const r = await api('/api/verify');
   $('verifyResult').innerHTML = r.ok
     ? `<div class="panel"><h2 style="color:var(--acc)">账本完整 ✅</h2><p>事件 ${r.eventsChecked} 条 · 哈希链连续 · 签名有效 · 投影与事件流重放逐表一致（误差 0.00）</p></div>`
-    : `<div class="panel"><h2 style="color:var(--err)">存在异常 ❌</h2><pre>${esc(JSON.stringify(r, null, 2))}</pre></div>`;
+    : `<div class="panel"><h2 style="color:var(--err)">存在异常 ❌</h2>${humanHtml(r)}</div>`;
 }
 async function exportPkg() {
   const pkg = await api('/api/evidence-package');
@@ -1017,7 +1016,183 @@ const TEMPLATES = {
   LegalEntryAdded: { title: '事项名称（如：停车场收费纠纷应对）', keywords: '停车场 收费 纠纷', scenario: '什么情况下会遇到这件事', options: [{ label: '方案一', action: '具体怎么做', basis: '法律/政策依据' }], clauseTemplate: '可直接写入合同的条款文本（可空）' },
   AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', password: 'N#12345', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' }
 };
-function evTemplate() { $('evPayload').value = JSON.stringify(TEMPLATES[$('evType').value], null, 2); }
+// ---------- 操作员友好表单：模板自动生成中文输入项，全程无代码 ----------
+const PAY_CN = {
+  resolutionNo: '决议编号', title: '事项名称', kind: '类别', params: '批准参数', votes: '表决名单', passed: '是否通过', approve: '同意',
+  partyId: '主体编号', partyName: '主体名称', amount: '金额', premium: '溢价', customer: '客户', category: '分类', payee: '收款方', payeeAccount: '收款账号',
+  ruleId: '规则编号', subject: '适用对象', monthly: '月薪', contractId: '合同编号', contractType: '合同类型', parties: '签约方', secrecy: '密级', docHash: '依据哈希', clauses: '条款列表',
+  employeeId: '员工编号', name: '名称', position: '岗位', hireDate: '入职日期', gender: '性别', age: '年龄', department: '部门', skills: '技能', salaryType: '薪资类型', baseSalary: '基本工资',
+  siStatus: '社保状态', bankAccount: '银行账号', bankName: '开户行', emergencyContact: '紧急联系人', period: '期间(YYYY-MM)', totalAmount: '合计金额',
+  assetId: '资产编号', residualRate: '残值率', lifeMonths: '使用寿命(月)', acquiredDate: '取得日期', location: '存放地点', disposalDate: '处置日期', proceeds: '处置收入',
+  materialId: '物料编号', unit: '单位', spec: '规格', safetyStock: '安全库存', warehouseId: '仓库编号', warehouse: '仓库', qty: '数量', unitCost: '单位成本', paid: '是否已付', supplier: '供应商', memo: '备注',
+  purpose: '用途', countedQty: '实盘数量', reason: '原因', equipId: '设备编号', type: '类型', status: '状态', capacityPerDay: '日产能', linkedAssetId: '关联资产',
+  orderNo: '订单号', productMaterialId: '产品物料', bom: '用料清单', qtyPer: '单件用量', equipmentId: '设备', plannedStart: '计划开始', plannedEnd: '计划完成', completedQty: '完成数量',
+  reqNo: '申请单号', items: '明细行', approvedAmount: '批准金额', poNo: '采购单号', unitPrice: '单价', taxRate: '税率', expectedDate: '预计到货', deliveryNo: '送货单号', deliveredDate: '送货日期',
+  inspectionNo: '验收单号', inspector: '验收人', accepted: '合格明细', rejected: '不合格明细', receiptHash: '回单哈希',
+  loanId: '借款编号', lender: '出借方', principal: '本金', annualRate: '年利率', termMonths: '期限(月)', startDate: '起始日期', interestPart: '利息部分', principalPart: '本金部分', detail: '明细',
+  groupId: '群编号', webhook: '群机器人地址', enabled: '启用', bindings: '推送事件', reportId: '举报编号', target: '对象', description: '情况描述', source: '线索来源', findings: '调查结论',
+  outcome: '处理结论', severity: '严重程度', action: '处理措施', email: '邮箱',
+  ipId: '产权编号', regNo: '登记号', ownerParty: '权利人', controller: '实际控制', acquireMode: '取得方式', acquireDate: '取得日期', cost: '成本', fees: '相关费用', validUntil: '有效期至', renewDate: '续费日',
+  counterparty: '对方主体', scope: '范围说明', appraisedValue: '评估价值', appraisalReport: '评估报告', payMode: '付款方式', criteria: '确认条件', identifiable: '可辨认性', economicBenefits: '经济利益流入', costReliable: '成本可靠计量',
+  planId: '方案编号', form: '形式', origin: '来源', quantity: '数量', price: '价格', vesting: '归属条件', serviceYears: '服务年限', result: '审核结果', review: '审核意见', confirmRef: '确认依据', fromParty: '转出方',
+  fairValue: '公允价值', conditionsMet: '条件达成', capitalAmount: '注册资本额', dividendId: '分红编号',
+  deviceId: '设备编号', adapter: '接口类型', packetId: '标签编号', refId: '关联编号', payload: '标签内容', process: '工序', qcId: '质检编号', batch: '批次', product: '产品', standard: '执行标准', tracking: '运单号', stage: '环节', orderId: '订单号',
+  subscribed: '认缴额', leaveDate: '离职日期', remainingLeaveDays: '剩余年假', selfConfirmed: '本人确认', targetRatio: '目标比例', toParty: '受让方', toName: '受让方名称',
+  flows: '流水明细', flowId: '流水号', direction: '收/支', flowDate: '流水日期', refEventId: '关联事件', targetEventId: '原事件编号', moduleId: '模块', targetState: '目标状态',
+  investorId: '投资人编号', proofHash: '证明哈希', contractAmount: '合同金额', method: '核算方法', shareRatio: '持股比例', relation: '关系', newOperatorUserId: '新操作员账号', todoId: '待办编号',
+  keywords: '关键词', scenario: '适用情形', options: '应对方案', label: '方案名', basis: '依据', clauseTemplate: '合同条款',
+  username: '登录名', displayName: '显示名', role: '角色', password: '初始密码', realName: '真实姓名', idNumber: '身份证号', industryTags: '行业标签'
+};
+const cnKey = k => PAY_CN[k] || BIZ_CN[k] || k;
+function human(v) {
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(x => (x && typeof x === 'object') ? human(x) : String(x)).join('；');
+  if (typeof v === 'object') return Object.entries(v).map(([k, x]) => cnKey(k) + '：' + ((x && typeof x === 'object') ? human(x) : String(x))).join('；');
+  return String(v);
+}
+function humanHtml(v) {
+  if (v == null) return '<p class="hint">空</p>';
+  if (Array.isArray(v)) return v.map((x, i) => `<div class="card"><h4>第${i + 1}项</h4>${humanHtml(x)}</div>`).join('') || '<p class="hint">无</p>';
+  if (typeof v === 'object') return Object.entries(v).map(([k, x]) => `<div class="row"><b style="min-width:110px">${esc(cnKey(k))}</b><span style="flex:1">${(x && typeof x === 'object') ? humanHtml(x) : esc(String(x))}</span></div>`).join('');
+  return esc(String(v));
+}
+function setPath(o, p, v) { const ks = p.split('.'); let t = o; ks.slice(0, -1).forEach(k => { t = t[k] = t[k] || {}; }); t[ks[ks.length - 1]] = v; }
+const ARR_COLS = {
+  votes: [['partyId', 'str'], ['approve', 'bool']], bom: [['materialId', 'str'], ['qtyPer', 'num']],
+  items: [['materialId', 'str'], ['qty', 'num'], ['unitPrice', 'num'], ['taxRate', 'num']],
+  accepted: [['materialId', 'str'], ['qty', 'num'], ['unitPrice', 'num'], ['taxRate', 'num']],
+  rejected: [['materialId', 'str'], ['qty', 'num'], ['unitPrice', 'num'], ['taxRate', 'num']],
+  flows: [['flowId', 'str'], ['direction', 'str'], ['counterparty', 'str'], ['amount', 'num'], ['flowDate', 'str'], ['refEventId', 'str']],
+  options: [['label', 'str'], ['action', 'str'], ['basis', 'str']]
+};
+function evArrRow(p, row, cols) {
+  return `<div class="row arrrow">` + cols.map(([k, t]) => t === 'bool'
+    ? `<select data-k="${k}" data-t="bool" title="${cnKey(k)}"><option value="true"${row && row[k] === true ? ' selected' : ''}>是</option><option value="false"${row && row[k] === false ? ' selected' : ''}>否</option></select>`
+    : `<input data-k="${k}" data-t="${t}" value="${esc(row && row[k] != null ? String(row[k]) : '')}" placeholder="${cnKey(k)}" style="flex:1">`).join('') + `<button class="ghost" onclick="this.parentNode.remove()">删行</button></div>`;
+}
+function evAddRow(p) {
+  const box = document.querySelector(`#evFields [data-arr="${p}"] .arrrows`);
+  const cols = ARR_COLS[p.split('.').pop()] || [['materialId', 'str'], ['qty', 'num']];
+  box.insertAdjacentHTML('beforeend', evArrRow(p, {}, cols));
+}
+function evObj(o, prefix) {
+  let h = '';
+  for (const [k, v] of Object.entries(o)) {
+    const p = prefix ? prefix + '.' + k : k, label = cnKey(k);
+    if (Array.isArray(v)) {
+      if (v.length && typeof v[0] === 'object') {
+        const cols = Object.entries(v[0]).map(([kk, vv]) => [kk, typeof vv === 'number' ? 'num' : typeof vv === 'boolean' ? 'bool' : 'str']);
+        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows">${v.map(r => evArrRow(p, r, cols)).join('')}</div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button></div>`;
+      } else if (ARR_COLS[k] && !v.length) {
+        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows"></div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button></div>`;
+      } else {
+        h += `<div class="row"><b style="min-width:110px">${label}</b><input data-p="${p}" data-t="list" value="${esc(v.join(','))}" placeholder="多个用逗号分隔" style="flex:1"></div>`;
+      }
+    } else if (v && typeof v === 'object') {
+      h += Object.keys(v).length ? `<div class="card"><h4>${label}</h4>${evObj(v, p)}</div>` : `<input type="hidden" data-p="${p}" data-t="emptyobj" value="">`;
+    } else if (typeof v === 'boolean') {
+      h += `<div class="row"><b style="min-width:110px">${label}</b><select data-p="${p}" data-t="bool"><option value="true"${v ? ' selected' : ''}>是</option><option value="false"${!v ? ' selected' : ''}>否</option></select></div>`;
+    } else {
+      h += `<div class="row"><b style="min-width:110px">${label}</b><input data-p="${p}" data-t="${typeof v === 'number' ? 'num' : 'str'}" value="${esc(v == null ? '' : String(v))}" style="flex:1"></div>`;
+    }
+  }
+  return h;
+}
+function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); }
+function evCollect() {
+  const out = {};
+  document.querySelectorAll('#evFields [data-p]').forEach(el => {
+    const p = el.dataset.p; let v = el.value;
+    if (el.dataset.t === 'num') v = v === '' ? null : Number(v);
+    else if (el.dataset.t === 'bool') v = v === 'true';
+    else if (el.dataset.t === 'list') v = v.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    else if (el.dataset.t === 'emptyobj') v = {};
+    setPath(out, p, v);
+  });
+  document.querySelectorAll('#evFields [data-arr]').forEach(box => {
+    const rows = [...box.querySelectorAll('.arrrow')].map(r => {
+      const o = {}; r.querySelectorAll('[data-k]').forEach(el => { let v = el.value; if (el.dataset.t === 'num') v = v === '' ? null : Number(v); else if (el.dataset.t === 'bool') v = v === 'true'; else if (v === '') v = null; o[el.dataset.k] = v; }); return o;
+    });
+    setPath(out, box.dataset.arr, rows);
+  });
+  return out;
+}
+// 知识产权流转/争议/续费：按类别给出中文字段，无需任何代码
+const IR_FIELDS = {
+  Transfer: [['counterparty', '受让方'], ['amount', '转让金额', 'num'], ['date', '日期']],
+  License: [['counterparty', '被许可方'], ['amount', '许可费', 'num'], ['scope', '许可范围'], ['validUntil', '许可有效期至']],
+  Pledge: [['counterparty', '质权人'], ['amount', '担保金额', 'num'], ['date', '日期']],
+  Dispute: [['counterparty', '争议对方'], ['description', '争议情况'], ['date', '日期']],
+  Litigation: [['counterparty', '诉讼对方'], ['description', '案情与进展'], ['date', '日期']],
+  Renewal: [['validUntil', '新有效期至'], ['amount', '续费金额', 'num'], ['date', '续费日期']],
+  StatusChange: [['status', '新状态'], ['reason', '变更原因']],
+  Other: [['description', '记录内容'], ['date', '日期']]
+};
+function irFields() {
+  $('irFields').innerHTML = (IR_FIELDS[$('irKind').value] || IR_FIELDS.Other).map(([k, l, t]) => `<div class="row"><b style="min-width:110px">${l}</b><input id="ir-${k}" type="${t === 'num' ? 'number' : 'text'}" placeholder="${l}" style="flex:1"></div>`).join('');
+}
+function irCollect() {
+  const d = {};
+  (IR_FIELDS[$('irKind').value] || IR_FIELDS.Other).forEach(([k, , t]) => { const el = $('ir-' + k); if (el && el.value !== '') d[k] = t === 'num' ? Number(el.value) : el.value; });
+  return d;
+}
+// 设立向导高级章程条款：中文行编辑，无 JSON
+const EX_KINDS = {
+  'Charter.Inheritance': { cn: '继承条款', f: [['mode', '处理方式', 'sel', { Inherit: '继承人继承', Buyout: '公司回购' }]] },
+  'Charter.Voting': { cn: '表决规则', f: [['basis', '表决依据', 'sel', { Subscribed: '按认缴', PaidIn: '按实缴' }], ['threshold', '通过比例(0-1)', 'num']] },
+  'Charter.ExitValuation': { cn: '退出估值', f: [['method', '估值方法', 'sel', { NetAsset: '净资产', Appraisal: '评估值' }], ['installments', '分期期数', 'num']] },
+  'Charter.Dividend': { cn: '分红规则', f: [['payoutRatio', '分配比例(0-1)', 'num'], ['forceMinRatio', '强制最低比例', 'num']] },
+  'RoutineAuth': { cn: '日常授权', f: [['singleLimit', '单笔限额', 'num'], ['monthlyCap', '月度上限', 'num']] },
+  'Custom': { cn: '自定义(律师提供标识)', f: [] }
+};
+function exFields(sel) {
+  const box = sel.parentNode.querySelector('.exf'); const k = sel.value;
+  if (k === 'Custom') { box.innerHTML = `<input class="exck" placeholder="条款标识(律师提供)" style="flex:1"><input class="expk" placeholder="参数名" style="flex:1"><input class="expv" placeholder="参数值" style="flex:1">`; return; }
+  box.innerHTML = EX_KINDS[k].f.map(([key, label, t, opts]) => t === 'sel'
+    ? `<select data-k="${key}" title="${label}">${Object.entries(opts).map(([a, b]) => `<option value="${a}">${b}</option>`).join('')}</select>`
+    : `<input data-k="${key}" type="number" step="0.01" placeholder="${label}" style="width:140px">`).join('');
+}
+function addExRule() {
+  $('exRules').insertAdjacentHTML('beforeend', `<div class="row exrule"><select class="exk" onchange="exFields(this)">${Object.entries(EX_KINDS).map(([k, v]) => `<option value="${k}">${v.cn}</option>`).join('')}</select><span class="exf row" style="flex:1"></span><button class="ghost" onclick="this.parentNode.remove()">删</button></div>`);
+  exFields($('exRules').lastElementChild.querySelector('.exk'));
+}
+function collectExRules() {
+  const out = [];
+  document.querySelectorAll('#exRules .exrule').forEach(r => {
+    const k = r.querySelector('.exk').value;
+    if (k === 'Custom') {
+      const ck = r.querySelector('.exck').value.trim(); if (!ck) return;
+      const pk = r.querySelector('.expk').value.trim(), pv = r.querySelector('.expv').value.trim();
+      const params = {}; if (pk) params[pk] = (pv !== '' && !isNaN(Number(pv))) ? Number(pv) : pv;
+      out.push({ kind: ck, params }); return;
+    }
+    const params = {};
+    r.querySelectorAll('.exf [data-k]').forEach(el => { params[el.dataset.k] = el.tagName === 'SELECT' ? el.value : (el.value === '' ? null : Number(el.value)); });
+    out.push({ kind: k, params });
+  });
+  return out;
+}
+// 扫码业务包：按贴码类型给出中文字段
+const PK_FIELDS = {
+  ProductionPack: [['orderNo', '工单号'], ['completedQty', '完成数量', 'num'], ['warehouse', '仓库'], ['employeeId', '员工编号'], ['process', '工序']],
+  WarehouseIn: [['materialId', '物料编号'], ['warehouse', '仓库'], ['qty', '数量', 'num'], ['unitCost', '单位成本', 'num'], ['supplier', '供应商'], ['memo', '备注']],
+  WarehouseOut: [['materialId', '物料编号'], ['warehouse', '仓库'], ['qty', '数量', 'num'], ['purpose', '用途']],
+  WarehouseCount: [['materialId', '物料编号'], ['warehouse', '仓库'], ['countedQty', '实盘数量', 'num'], ['reason', '原因']],
+  QualityCheck: [['batch', '批次'], ['product', '产品'], ['inspector', '检验人'], ['standard', '执行标准'], ['result', '结果', 'sel', { Pass: '合格', Fail: '不合格' }], ['qty', '数量', 'num'], ['orderNo', '工单号'], ['warehouse', '仓库'], ['employeeId', '员工编号'], ['process', '工序']],
+  Logistics: [['tracking', '运单号'], ['stage', '环节', 'sel', { Ship: '发货', Transit: '在途', Arrive: '到达', Sign: '签收' }], ['batch', '批次']],
+  Sales: [['orderId', '订单号'], ['customer', '客户'], ['amount', '金额', 'num'], ['materialId', '物料编号'], ['warehouse', '仓库'], ['qty', '数量', 'num'], ['employeeId', '员工编号']]
+};
+function pkFields() {
+  const f = PK_FIELDS[$('pkKind').value] || [];
+  $('pkFields').innerHTML = f.map(([k, l, t, opts]) => `<div class="row"><b style="min-width:110px">${l}</b>` + (t === 'sel'
+    ? `<select id="pk-${k}">${Object.entries(opts).map(([a, b]) => `<option value="${a}">${b}</option>`).join('')}</select>`
+    : `<input id="pk-${k}" type="${t === 'num' ? 'number' : 'text'}" placeholder="${l}" style="flex:1">`) + `</div>`).join('');
+}
+function pkCollect() {
+  const d = {};
+  (PK_FIELDS[$('pkKind').value] || []).forEach(([k, , t]) => { const el = $('pk-' + k); if (el && el.value !== '') d[k] = t === 'num' ? Number(el.value) : el.value; });
+  return d;
+}
 
 // ---------- 经营业务通用台账（37 菜单：新增领域页面 + 现有菜单补充面板） ----------
 const BIZ_FIELDS = {
@@ -1135,6 +1310,10 @@ const BIZ_EXTRA = {
 };
 const BIZ_CN = { customer: '客户档案', sales_quote: '销售报价', sales_order: '销售订单', sales_return: '销售退货', sales_receipt: '销售收款', warehouse: '仓库库位', material: '物料商品档案', stock_move: '出入库/调拨/冻结/报废', stock_count: '库存盘点', stock_alert: '库存预警', bom: 'BOM/工艺路线', prod_plan: '生产计划', prod_order: '生产订单/工单/报工', supplier: '供应商档案/准入', supplier_quote: '供应商报价/比价', supplier_eval: '供应商评价/交付/风险', supplier_recon: '供应商对账/应付', qc_standard: '质检标准/项目', qc_record: '检验记录', qc_nonconform: '不合格品/整改/追溯', asset_card: '资产档案', asset_flow: '资产领用/调拨/盘点/维修/处置', hr_record: '人事变动/编制', attendance: '考勤休假', training: '培训考核', tax_subject: '纳税主体/税种', tax_invoice: '发票/进销项', tax_filing: '申报/回执/完税', tax_risk: '税务风险', budget: '预算编制/审批', budget_exec: '预算执行/差异/调整', project: '项目档案/立项/验收', project_task: '项目任务/成本/收付款', carrier: '物流商档案', transport_order: '运输订单/运单/签收', crm_follow: '客户跟进/需求', crm_complaint: '客户投诉/满意度', service_ticket: '售后工单/保修/维修', bank_account: '银行账户', fund_flow: '资金收付/调拨/对账', fund_plan: '资金计划/现金流预测/融资', org_unit: '组织/法人/部门/岗位', org_role: '角色权限/数据范围', org_security: '登录安全/会话/权限审计', sys_backup: '备份/验证/恢复/异地', sys_key: '密钥管理/轮换', sys_data: '导入导出/迁移/归档', sys_log: '运行日志/安全事件/演练', report_snapshot: '经营报表/分析/导出', admin_item: '办公用品/车辆/印章证照', admin_meeting: '会议/出差差旅', admin_approval: '行政事项审批', todo_meta: '优先级/截止/责任人', todo_transfer: '处理/转交/超期记录', equity_pledge: '质押/冻结/限制', equity_relation: '实控人/受益人/多层级', equity_right: '知情权查阅记录', res_progress: '执行进度/有效期', res_version: '变更/撤销/历史版本', submit_draft: '草稿/审核/退回/导入', rule_meta: '规则来源/版本/适用范围', div_payment: '分红支付/凭证', audit_report: '审计报告/风险/历史', attendance_pay: '考勤/计件单价/扣奖', expense_claim: '费用报销', fund_transfer_fin: '资金收支/调拨', fin_period: '结账/反结账/调整/合并', purchase_req: '采购申请/计划/询价/审批', purchase_return: '退货/发票/付款/评价', notify_template: '通知模板/订阅/过滤', notify_retry: '失败重试/送达状态', investigation: '调查取证/回避/结论/整改', ip_renewal: '续费/年费提醒', ip_license: '许可/转让/质押/争议', esop_intent: '入股意愿/资格/缴款', esop_vest: '归属/虚拟股/退出回购', scan_offline: '离线缓存/断网补传', scan_label: '条码/标识生成', contract_milestone: '履约/收付款/变更/到期/违约', legal_case: '诉讼/仲裁/处罚/纠纷', legal_opinion: '意见书/函件/顾问', module_meta: '依赖/迁移/版本/保留策略' };
 async function bizRows(kind) { const j = await api('/api/biz?kind=' + encodeURIComponent(kind)); return j.rows || []; }
+function humanData(kind, data) {
+  const labels = {}; (BIZ_FIELDS[kind] || []).forEach(x => { labels[x[0]] = x[1]; });
+  return Object.entries(data).filter(([, v]) => v !== '' && v != null).map(([k, v]) => (labels[k] || cnKey(k)) + '：' + v).join('；');
+}
 function bizForm(kind) {
   const f = BIZ_FIELDS[kind] || [];
   return `<details class="panel"><summary>登记${BIZ_CN[kind] || kind}</summary><form id="bf-${kind}" onsubmit="bizSubmit(event,'${kind}')">
@@ -1150,7 +1329,7 @@ async function bizSection(kinds, heading) {
     const rows = await bizRows(k);
     h += `<div class="panel"><h4>${BIZ_CN[k] || k} <span class="hint">${rows.length} 条</span></h4>`;
     h += rows.length ? `<table><thead><tr><th>标题</th><th>关联</th><th>责任人</th><th>优先级</th><th>截止</th><th>金额</th><th>状态</th><th>操作</th></tr></thead><tbody>` + rows.map(r => `<tr>
-      <td>${esc(r.title)}<br><span class="hint">${esc(r.record_id)} · ${esc((r.at || '').slice(0, 10))}</span></td>
+      <td>${esc(r.title)}${r.data && Object.keys(r.data).length ? `<br><span class="hint">${esc(humanData(k, r.data))}</span>` : ''}<br><span class="hint">${esc(r.record_id)} · ${esc((r.at || '').slice(0, 10))}</span></td>
       <td>${esc(r.ref_id || '')} ${(r.links || []).map(l => `<code class="hint">${esc(l)}</code>`).join(' ')}</td>
       <td>${esc(r.owner)}</td><td>${esc(r.priority)}</td><td>${esc((r.due_at || '').slice(0, 10))}</td><td>${money(r.amount)}</td>
       <td><span class="tag ${r.status === '已完成' ? 'ok' : r.status === '已关闭' ? 'dim' : 'warn'}">${esc(r.status)}</span></td>
