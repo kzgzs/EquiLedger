@@ -227,7 +227,7 @@ async function boot() {
   try { ME = await api('/api/me'); } catch { TOKEN = ''; localStorage.removeItem('equi_token'); return; }
   $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'block';
   $('userBox').innerHTML = `<b>${esc(ME.userId)}</b> · ${esc(ME.role)} ${ME.frozen ? '<span class="tag err">已冻结</span>' : ''} <button class="ghost" onclick="logout()">退出</button>`;
-  $('tabs').innerHTML = TAB_GROUPS.map(g => `<span class="navgroup">${g[0]}</span>` + g[1].map(t => `<button id="tab-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('')).join('');
+  $('tabs').innerHTML = TABS.map(t => `<button id="tab-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('');
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
 }
 function logout() { TOKEN = ''; localStorage.removeItem('equi_token'); location.reload(); }
