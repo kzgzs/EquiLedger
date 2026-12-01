@@ -59,7 +59,7 @@ public class ScanTests : IAsyncLifetime
         await _f.Submit("RuleActivated", "op", "R-PR", new JsonObject
         {
             ["ruleId"] = "piece-PR-A", ["kind"] = "PieceRate", ["subject"] = "PR-A",
-            ["params"] = new JsonObject { ["unitPrice"] = 2 }, ["effectiveFrom"] = "2026-12-01"
+            ["params"] = new JsonObject { ["unitPrice"] = 2 }, ["effectiveFrom"] = DateTime.UtcNow.AddDays(1).ToString("yyyy-MM-dd") // 规则只对未来生效，取明日保证任何日期可跑
         }, Fixture.Ev("计件单价决议"));
         var (bc, sec) = await Packet("PK-1", "ProductionPack", "PO-1", new JsonObject
         {
@@ -84,8 +84,9 @@ public class ScanTests : IAsyncLifetime
         Assert.Equal("Approved", rel.Result);
         Assert.Equal(20m, await _f.ScalarD("SELECT completed_qty FROM proj.production_orders WHERE order_no='PO-1'"));
         Assert.Equal("Consumed", (await _f.Rows("SELECT status FROM proj.scan_packets WHERE packet_id='PK-2'"))[0]["status"]);
-        await _f.Submit("PayrollRun", "op", null, new JsonObject { ["period"] = "2026-11" }, Fixture.Ev("算薪"));
-        Assert.Equal(20m, await _f.ScalarD("SELECT gross FROM proj.payroll_lines WHERE employee_id='E1' AND period='2026-11'"));
+        var per = DateTime.UtcNow.ToString("yyyy-MM"); // 计件期间随扫码实际月份，跨月不失效
+        await _f.Submit("PayrollRun", "op", null, new JsonObject { ["period"] = per }, Fixture.Ev("算薪"));
+        Assert.Equal(20m, await _f.ScalarD($"SELECT gross FROM proj.payroll_lines WHERE employee_id='E1' AND period='{per}'"));
         Assert.True((await _f.Verifier.Verify()).Ok);
     }
 

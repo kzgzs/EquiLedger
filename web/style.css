@@ -18,9 +18,14 @@ button:hover{filter:brightness(1.1)}button.ghost{background:transparent;border:1
 button.warn{background:var(--warn)}button.blue{background:var(--blue)}
 .hint{font-size:12px;color:var(--dim);margin:8px 0}
 .msg{margin-top:10px;font-size:13px;white-space:pre-wrap}.msg.err{color:var(--err)}.msg.ok{color:var(--acc)}
-nav{display:flex;flex-wrap:wrap;gap:2px;padding:8px 24px;align-items:center;border-bottom:1px solid var(--line)}
-nav button{background:transparent;color:var(--dim);border:1px solid transparent;border-radius:6px;margin:0;padding:8px 14px}
+nav{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:2px;padding:8px 24px;align-items:center;border-bottom:1px solid var(--line);scrollbar-width:thin}
+nav button{background:transparent;color:var(--dim);border:1px solid transparent;border-radius:6px;margin:0;padding:8px 14px;flex:0 0 auto;white-space:nowrap}
 nav button.on{background:var(--panel);color:var(--txt);border:1px solid var(--line)}
+nav.sub{padding:6px 24px;gap:4px;background:var(--th)}
+nav.sub button{padding:6px 12px;font-size:13px}
+nav.sub[hidden]{display:none}
+nav::-webkit-scrollbar{height:6px}
+nav::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
 #tabBody{padding:20px 24px}
 table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
 th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
@@ -70,6 +75,7 @@ pre{background:var(--input);border:1px solid var(--line);border-radius:6px;paddi
   .head-right{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
   .head-right button{padding:6px 8px;font-size:12px}
   nav{flex-wrap:nowrap;overflow-x:auto;padding:6px 8px;-webkit-overflow-scrolling:touch}
+  nav.sub{padding:6px 8px}
   nav button{white-space:nowrap;padding:8px 10px;font-size:13px;flex:0 0 auto}
   #tabBody{padding:12px}
   h2{font-size:18px}
@@ -87,5 +93,4 @@ pre{background:var(--input);border:1px solid var(--line);border-radius:6px;paddi
   .m-card{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
   .deriv{font-size:12px}
 }
-@media (min-width:769px){#tab-quick{display:none}}
-/* 主菜单只放可点击页签；分类在各页面内部以子菜单/分区呈现，不做假菜单 */
+/* 一级功能领域常驻顶部；二级横向标签单行滚动，点击其它一级才切换 */

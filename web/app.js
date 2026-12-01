@@ -206,32 +206,52 @@ function setupErr(msg) { $('setupMsg').className = 'msg err'; $('setupMsg').text
 fetch('/api/setup-status').then(r => r.json()).then(s => { if (s.founded) $('setupEntry').style.display = 'none'; }).catch(() => { });
 
 // ---------- 主框架 ----------
-const TAB_GROUPS = [
-  ['常用', [['quick', '快捷'], ['dash', '总览']]],
-  ['企业治理', [['todo', '待办'], ['cap', '股权结构'], ['events', '事件流'], ['res', '决议'], ['submit', '操作员录入'], ['rules', '规则库'], ['audit', '审计验真']]],
-  ['股东权益', [['div', '分红'], ['esop', '员工持股']]],
-  ['财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['fund', '资金管理'], ['budget', '预算管理']]],
-  ['经营业务', [['scm', '采购'], ['sales', '销售管理'], ['crm', '客户关系'], ['supply', '供应链'], ['contract', '合同'], ['project', '项目管理']]],
-  ['生产运营', [['erp', '资源总览'], ['prod', '生产管理'], ['stock', '库存管理'], ['quality', '质量管理'], ['logistics', '物流运输'], ['aftersale', '售后服务']]],
-  ['企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['ip', '知识产权'], ['admin', '行政办公']]],
-  ['法律监督', [['legal', '法务库'], ['report', '举报处理']]],
-  ['数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
-  ['系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
+// ---------- 主框架：一级功能领域常驻顶部，二级横向标签单行滚动 ----------
+const NAV_PRIMARY = [
+  ['dash', '总览', [['dash', '总览']]],
+  ['todo', '待办', [['todo', '待办']]],
+  ['gov', '企业治理', [['cap', '股权结构'], ['events', '事件流'], ['res', '决议'], ['submit', '操作员录入'], ['rules', '规则库'], ['audit', '审计验真']]],
+  ['equity', '股东权益', [['div', '分红'], ['esop', '员工持股']]],
+  ['fintax', '财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['fund', '资金管理'], ['budget', '预算管理']]],
+  ['biz', '经营业务', [['scm', '采购'], ['sales', '销售管理'], ['crm', '客户关系'], ['supply', '供应链'], ['contract', '合同'], ['project', '项目管理']]],
+  ['ops', '生产运营', [['erp', '资源总览'], ['prod', '生产管理'], ['stock', '库存管理'], ['quality', '质量管理'], ['logistics', '物流运输'], ['aftersale', '售后服务']]],
+  ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['ip', '知识产权'], ['admin', '行政办公']]],
+  ['law', '法律监督', [['legal', '法务库'], ['report', '举报处理']]],
+  ['auto', '数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
+  ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
 ];
-const TABS = TAB_GROUPS.flatMap(g => g[1]);
+const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
 let curTab = 'dash';
+let curPrimary = null;
+const primaryOf = t => NAV_PRIMARY.find(p => p[2].some(x => x[0] === t))?.[0] || 'dash';
+function subTabsOf(pid) {
+  const p = NAV_PRIMARY.find(x => x[0] === pid);
+  let tabs = p ? p[2] : [];
+  if (pid === 'dash' && matchMedia('(max-width:768px)').matches) tabs = [...tabs, ['quick', '移动快捷']];
+  return tabs;
+}
+function renderSub(pid) {
+  const el = $('subtabs'); const tabs = subTabsOf(pid);
+  if (tabs.length < 2) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = tabs.map(t => `<button id="sub-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('');
+}
+function openPrimary(pid) { const tabs = subTabsOf(pid); openTab(tabs[0][0]); }
 async function boot() {
   try { ME = await api('/api/me'); } catch { TOKEN = ''; localStorage.removeItem('equi_token'); return; }
   $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'block';
   $('userBox').innerHTML = `<b>${esc(ME.userId)}</b> · ${esc(ME.role)} ${ME.frozen ? '<span class="tag err">已冻结</span>' : ''} <button class="ghost" onclick="logout()">退出</button>`;
-  $('tabs').innerHTML = TABS.map(t => `<button id="tab-${t[0]}" onclick="openTab('${t[0]}')">${t[1]}</button>`).join('');
+  $('tabs').innerHTML = NAV_PRIMARY.map(p => `<button id="prim-${p[0]}" onclick="openPrimary('${p[0]}')">${p[1]}</button>`).join('');
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
 }
 function logout() { TOKEN = ''; localStorage.removeItem('equi_token'); location.reload(); }
 async function openTab(t) {
   curTab = t;
-  document.querySelectorAll('nav button').forEach(b => b.classList.remove('on'));
-  $('tab-' + t)?.classList.add('on');
+  const pid = primaryOf(t);
+  if (pid !== curPrimary) { curPrimary = pid; renderSub(pid); }
+  document.querySelectorAll('#tabs button,#subtabs button').forEach(b => b.classList.remove('on'));
+  $('prim-' + pid)?.classList.add('on');
+  const sb = $('sub-' + t); if (sb) { sb.classList.add('on'); sb.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
   $('tabBody').innerHTML = '<p class="hint">加载中…</p>';
   try { await RENDER[t](); } catch (e) { $('tabBody').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
   if (BIZ_EXTRA[t]) { try { $('tabBody').insertAdjacentHTML('beforeend', await bizSection(BIZ_EXTRA[t], '本菜单补充台账')); } catch (e) { } }
