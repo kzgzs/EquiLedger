@@ -27,6 +27,8 @@ public class Verifier
         "ip_rights", "ip_events_log", "intangible_assets", "amort_runs", "esop_plans", "esop_virtual_dividends",
         "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans"
     };
+    // 仅参与重建不参与比对：邀请令牌为运营态（旧链重放会按新规则补生成，历史库无对应行）
+    private static readonly string[] TruncateOnly = { "invites" };
 
     public record TableDiff(string Table, long Missing, long Extra);
     public record Report(bool ChainOk, bool SignaturesOk, int EventsChecked, List<string> ChainErrors,
@@ -65,6 +67,7 @@ public class Verifier
                     await owner.Exec($"CREATE TABLE verify_rebuild.{t} AS TABLE proj.{t}");
                 await owner.Exec("CREATE TABLE verify_rebuild.notifications AS SELECT channel,summary,source_event_id FROM proj.notifications");
                 await owner.Exec($"TRUNCATE {string.Join(",", Tables.Select(t => "proj." + t))} RESTART IDENTITY CASCADE");
+                await owner.Exec($"TRUNCATE {string.Join(",", TruncateOnly.Select(t => "proj." + t))} RESTART IDENTITY CASCADE");
                 await owner.Exec("TRUNCATE proj.notifications RESTART IDENTITY");
             }
 

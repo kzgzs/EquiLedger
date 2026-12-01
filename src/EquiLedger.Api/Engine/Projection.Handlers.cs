@@ -3,6 +3,7 @@
 // 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
 using System.Text.Json.Nodes;
 using EquiLedger.Core;
+using EquiLedger.Governance;
 using EquiLedger.Storage;
 
 namespace EquiLedger.Engine;
@@ -72,13 +73,22 @@ public static partial class Projection
             var partyId = a["partyId"]?.GetValue<string>();
             if (partyId != null) await c.EnsureParty(partyId, a["partyName"]?.GetValue<string>() ?? a["displayName"]!.GetValue<string>());
             var (pub, priv) = Crypto.GenerateKeyPair();
-            await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,pub_key,priv_key,real_name,id_number,source_event_id)
-                VALUES(@u,@un,@dn,@r,@p,@pw,@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
+            // 密码本人自设原则：操作员/后备操作员在向导自设密码；其余成员生成一次性激活链接，密码由本人设置，操作员不可知
+            var isOp = a["role"]!.GetValue<string>() is "Operator" or "BackupOperator";
+            var pwd = a["password"]?.GetValue<string>();
+            var opSec = a["opSecret"]?.GetValue<string>();
+            var pending = !isOp || string.IsNullOrEmpty(pwd);
+            await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,op_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
+                VALUES(@u,@un,@dn,@r,@p,@pw,@op,@st,@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
                 ("u", userId), ("un", a["username"]!.GetValue<string>()), ("dn", a["displayName"]!.GetValue<string>()),
                 ("r", a["role"]!.GetValue<string>()), ("p", (object?)partyId ?? DBNull.Value),
-                ("pw", Crypto.HashPassword(a["password"]!.GetValue<string>())), ("pub", pub), ("priv", priv),
+                ("pw", pending ? "PENDING" : Crypto.HashPassword(pwd!)),
+                ("op", (object?)(opSec == null ? null : Crypto.HashPassword(opSec)) ?? DBNull.Value),
+                ("st", pending ? "Pending" : "Active"),
+                ("pub", pub), ("priv", priv),
                 ("rn", (object?)a["realName"]?.GetValue<string>() ?? DBNull.Value), ("id", (object?)a["idNumber"]?.GetValue<string>() ?? DBNull.Value),
                 ("e", c.Evt.EventId));
+            if (pending) await MakeInvite(c, userId, "activate", 7);
         }
         if (c.P["relations"] is JsonArray rels)
             foreach (JsonObject r in rels)
@@ -165,59 +175,105 @@ public static partial class Projection
 
     private static async Task ResolutionProposed(ApplyCtx c)
     {
-        await c.ExecJ(@"INSERT INTO proj.resolutions(resolution_no,title,kind,params,votes,passed,evidence,created_at,source_event_id)
-            VALUES(@no,@t,@k,@p,'[]',FALSE,@ev,@at,@e)",
+        var body = c.P["body"]?.GetValue<string>() ?? "Shareholders";
+        if (body is not ("Shareholders" or "Board" or "Supervisory")) body = "Shareholders";
+        await c.ExecJ(@"INSERT INTO proj.resolutions(resolution_no,title,kind,params,votes,passed,evidence,created_at,body,source_event_id)
+            VALUES(@no,@t,@k,@p,'[]',FALSE,@ev,@at,@b,@e)",
             new[] { ("p", c.P["params"] ?? new JsonObject()), ("ev", c.Evt.Evidence) },
-            ("no", c.Ps("resolutionNo")), ("t", c.Ps("title")), ("k", c.Ps("kind")), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+            ("no", c.Ps("resolutionNo")), ("t", c.Ps("title")), ("k", c.Ps("kind")), ("at", c.Evt.OccurredAt.UtcDateTime), ("b", body), ("e", c.Evt.EventId));
         await c.Todo("Resolution", $"议案公示与表决：{c.Ps("title")}", new JsonObject { ["resolutionNo"] = c.Ps("resolutionNo") });
-        c.Impact($"议案 {c.Ps("resolutionNo")} 已发起，进入公示与表决");
+        c.Impact($"议案 {c.Ps("resolutionNo")} 已发起（{BodyCn(body)}），进入公示与表决");
     }
+
+    internal static string BodyCn(string b) => b switch { "Board" => "董事会", "Supervisory" => "监事会", _ => "股东会" };
+
+    // 投影时间字符串统一截断到微秒：与 PostgreSQL timestamptz 精度一致，保证重放逐字可复算
+    internal static string AtO(DateTimeOffset t) => new DateTimeOffset(t.UtcDateTime.Ticks / 10 * 10, TimeSpan.Zero).ToString("O");
 
     private static async Task ResolutionVoted(ApplyCtx c)
     {
         var no = c.Ps("resolutionNo");
         var rows = await c.Rows("SELECT * FROM proj.resolutions WHERE resolution_no=@n", ("n", no));
-        if (rows.Count == 0) throw new InvalidOperationException("议案不存在");
+        if (rows.Count == 0) throw new GuardException("NoResolution", "议案不存在");
         var res = rows[0];
+        var body = Pg.S(res["body"]);
         var votes = (JsonArray)Pg.J(res["votes"]);
-        var partyId = c.Ps("partyId");
-        var cap = await c.CurrentCap();
-        var pos = cap.FirstOrDefault(p => p.PartyId == partyId);
-        var weight = pos?.VotingRatio ?? 0m;
-        var avoided = false;
-        var subjectParty = Pg.J(res["params"])["subjectParty"]?.GetValue<string>();
-        if (subjectParty != null)
+        var actor = c.Evt.ActorId;
+        var acc = (await c.Rows("SELECT role,party_id,status,enabled,frozen FROM proj.accounts WHERE user_id=@u", ("u", actor)))[0];
+        var role = Pg.S(acc["role"]); var myParty = acc["party_id"] as string;
+        if (Pg.S(acc["status"]) != "Active" || !(bool)acc["enabled"]! || (bool)acc["frozen"]!) throw new GuardException("AccountDisabled", "账号待激活/停用/冻结，不能表决");
+        string voteKey; decimal weight; var avoided = false;
+        if (body == "Shareholders")
         {
-            if (subjectParty == partyId) avoided = true;
-            else
+            if (myParty == null) throw new GuardException("RoleDenied", "股东会表决须具股东身份：监事/董事仅凭该身份不能表决股东会（兼任股东者以股东身份参与）");
+            var claimed = c.P["partyId"]?.GetValue<string>();
+            if (claimed != null && claimed != myParty) throw new GuardException("RoleDenied", "只能以本人股东身份表决，禁止冒名他人");
+            voteKey = myParty;
+            var cap = await c.CurrentCap();
+            weight = cap.FirstOrDefault(p => p.PartyId == myParty)?.VotingRatio ?? 0m;
+            var subjectParty = Pg.J(res["params"])["subjectParty"]?.GetValue<string>();
+            if (subjectParty != null)
             {
-                var rel = await c.Scalar("SELECT COUNT(*) FROM proj.relations WHERE (from_party=@a AND to_party=@b) OR (from_party=@b AND to_party=@a)", ("a", partyId), ("b", subjectParty));
-                if (Convert.ToInt64(rel) > 0) avoided = true;
+                if (subjectParty == myParty) avoided = true;
+                else
+                {
+                    var rel = await c.Scalar("SELECT COUNT(*) FROM proj.relations WHERE (from_party=@a AND to_party=@b) OR (from_party=@b AND to_party=@a)", ("a", myParty), ("b", subjectParty));
+                    if (Convert.ToInt64(rel) > 0) avoided = true;
+                }
             }
         }
-        votes.Add(new JsonObject { ["partyId"] = partyId, ["approve"] = c.Pb("approve"), ["weight"] = avoided ? 0m : weight, ["avoided"] = avoided, ["at"] = c.Evt.OccurredAt.ToString("O") });
-        var threshold = 0.5m;
-        var vr = await c.ActiveRule("Charter.Voting");
-        if (vr?["threshold"] is JsonValue tv && tv.TryGetValue(out decimal t)) threshold = t;
-        var kind = Pg.S(res["kind"]);
-        if (kind is "CapitalIncrease" or "CharterAmend" or "Guarantee" or "Merger" or "Dissolution") threshold = Math.Max(threshold, 2m / 3m);
-        var approveSum = votes.Where(v => v!["approve"]!.GetValue<bool>()).Sum(v => v!["weight"]!.GetValue<decimal>());
-        var passed = approveSum > threshold;
+        else
+        {
+            var okRole = body == "Board" ? role is "Chairman" or "Director" : role == "Supervisor";
+            if (!okRole) throw new GuardException("RoleDenied", body == "Board" ? "董事会表决仅限董事/董事长一人一票；监事列席质询不表决" : "监事会表决仅限监事");
+            voteKey = actor; weight = 1m;
+        }
+        var abstain = c.Pb("abstain");
+        var approve = !abstain && c.Pb("approve");
+        if (votes.Any(v => Pg.S(v!["voteKey"] ?? v!["partyId"]) == voteKey)) throw new GuardException("DuplicateVote", "同一表决身份不可重复表决");
+        // 股东会保持历史票格式（partyId/approve/weight/avoided/at），保证旧链重放逐字一致；董事会/监事会另记 voteKey/role
+        var entry = new JsonObject { ["approve"] = approve, ["weight"] = avoided ? 0m : weight, ["avoided"] = avoided, ["at"] = AtO(c.Evt.OccurredAt) };
+        if (body == "Shareholders") entry["partyId"] = voteKey;
+        else { entry["voteKey"] = voteKey; entry["role"] = role; }
+        if (abstain) entry["abstain"] = true;
+        votes.Add(entry);
+        bool passed; string tally;
+        if (body == "Shareholders")
+        {
+            var threshold = 0.5m;
+            var vr = await c.ActiveRule("Charter.Voting");
+            if (vr?["threshold"] is JsonValue tv && tv.TryGetValue(out decimal t)) threshold = t;
+            var kind = Pg.S(res["kind"]);
+            if (kind is "CapitalIncrease" or "CharterAmend" or "Guarantee" or "Merger" or "Dissolution") threshold = Math.Max(threshold, 2m / 3m);
+            var approveSum = votes.Where(v => v!["approve"]!.GetValue<bool>()).Sum(v => v!["weight"]!.GetValue<decimal>());
+            passed = approveSum > threshold;
+            tally = $"累计赞成 {approveSum:P2}，门槛 {threshold:P2}";
+        }
+        else
+        {
+            var roles = body == "Board" ? new[] { "Chairman", "Director" } : new[] { "Supervisor" };
+            var eligible = Convert.ToInt64(await c.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE role = ANY(@r) AND enabled=TRUE AND frozen=FALSE AND status='Active'", ("r", roles)));
+            var approveCount = votes.Count(v => v!["approve"]!.GetValue<bool>());
+            passed = eligible > 0 && approveCount * 2 > eligible;
+            tally = $"赞成 {approveCount}/{eligible} 人（过半数通过）";
+        }
         await c.ExecJ("UPDATE proj.resolutions SET votes=@v, passed=@p WHERE resolution_no=@n",
             new[] { ("v", (JsonNode?)votes) }, ("p", passed), ("n", no));
         c.Impact(avoided
-            ? $"表决回避：{partyId} 与议案利益相关，自动剔除计票并留痕（议案 {no}）"
-            : $"表决记录：{partyId} {(c.Pb("approve") ? "赞成" : "反对")} 权重 {weight:P2}（议案 {no}，累计赞成 {approveSum:P2}，门槛 {threshold:P2}，{(passed ? "已通过" : "未通过")}）");
+            ? $"表决回避：{voteKey} 与议案利益相关，自动剔除计票并留痕（议案 {no}）"
+            : $"表决记录（{BodyCn(body)}）：{voteKey} {(abstain ? "弃权" : approve ? "赞成" : "反对")}（议案 {no}，{tally}，{(passed ? "已通过" : "未通过")}）");
     }
 
     private static async Task ResolutionRecorded(ApplyCtx c)
     {
-        await c.ExecJ(@"INSERT INTO proj.resolutions(resolution_no,title,kind,params,votes,passed,evidence,created_at,source_event_id)
-            VALUES(@no,@t,@k,@p,@v,@pa,@ev,@at,@e) ON CONFLICT DO NOTHING",
+        var body = c.P["body"]?.GetValue<string>() ?? "Shareholders";
+        if (body is not ("Shareholders" or "Board" or "Supervisory")) body = "Shareholders";
+        await c.ExecJ(@"INSERT INTO proj.resolutions(resolution_no,title,kind,params,votes,passed,evidence,created_at,body,source_event_id)
+            VALUES(@no,@t,@k,@p,@v,@pa,@ev,@at,@b,@e) ON CONFLICT DO NOTHING",
             new[] { ("p", c.P["params"] ?? new JsonObject()), ("v", c.P["votes"] ?? new JsonArray()), ("ev", c.Evt.Evidence) },
             ("no", c.Ps("resolutionNo")), ("t", c.Ps("title")), ("k", c.Ps("kind")), ("pa", c.Pb("passed")),
-            ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
-        c.Impact($"会议决议 {c.Ps("resolutionNo")} 入链存证：{c.Ps("title")}（{(c.Pb("passed") ? "通过" : "未通过")}）");
+            ("at", c.Evt.OccurredAt.UtcDateTime), ("b", body), ("e", c.Evt.EventId));
+        c.Impact($"会议决议 {c.Ps("resolutionNo")} 入链存证：{c.Ps("title")}（{BodyCn(body)}·{(c.Pb("passed") ? "通过" : "未通过")}）");
     }
 
     private static async Task RuleActivated(ApplyCtx c)
@@ -810,18 +866,105 @@ public static partial class Projection
 
     private static async Task AccountAdded(ApplyCtx c)
     {
-        // 设立后新增成员（股东/监事/管理员等）：决议驱动+实名制；股权另行走 ShareSubscription
+        // 设立后新增成员（股东/董事/董事长/监事等）：决议驱动+实名制；密码/操作密码由本人经邀请链接自设，操作员不可知；股权另行走 ShareSubscription
         var userId = c.P["userId"]?.GetValue<string>() ?? c.Ps("username");
         var partyId = c.P["partyId"]?.GetValue<string>();
         if (partyId != null) await c.EnsureParty(partyId, c.Ps("realName"));
         var (pub, priv) = Crypto.GenerateKeyPair();
-        await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,pub_key,priv_key,real_name,id_number,source_event_id)
-            VALUES(@u,@un,@dn,@r,@p,@pw,@pub,@priv,@rn,@id,@e)",
+        await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
+            VALUES(@u,@un,@dn,@r,@p,'PENDING','Pending',@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
             ("u", userId), ("un", c.Ps("username")), ("dn", c.P["displayName"]?.GetValue<string>() ?? c.Ps("realName")),
             ("r", c.Ps("role")), ("p", (object?)partyId ?? DBNull.Value),
-            ("pw", Crypto.HashPassword(c.Ps("password"))), ("pub", pub), ("priv", priv),
+            ("pub", pub), ("priv", priv),
             ("rn", c.Ps("realName")), ("id", c.Ps("idNumber")), ("e", c.Evt.EventId));
-        c.Impact($"新增成员：{c.Ps("realName")}（{c.Ps("role")}，决议 {c.Evt.ResolutionNo}）；如涉股权请另行走增资认缴事件");
+        await MakeInvite(c, userId, "activate", 7);
+        c.Impact($"新增成员：{c.Ps("realName")}（{c.Ps("role")}，决议 {c.Evt.ResolutionNo}）：账号待本人激活（邀请链接已生成，组织权限页复制发送）；如涉股权请另行走增资认缴事件");
+    }
+
+    private static async Task<string> MakeInvite(ApplyCtx c, string userId, string kind, int days)
+    {
+        // 确定性令牌：由事件ID派生，保证验真重放可复算（一次性语义由 used 标记+投影重建保障）
+        var token = HashChain.Sha256(c.Eid + "|" + userId + "|" + kind)[..48];
+        await c.Exec("INSERT INTO proj.invites(token,user_id,kind,expires_at,used,created_by,source_event_id) VALUES(@t,@u,@k,@ex,FALSE,@by,@e) ON CONFLICT (token) DO NOTHING",
+            ("t", token), ("u", userId), ("k", kind), ("ex", c.Evt.OccurredAt.UtcDateTime.AddDays(days)), ("by", c.Evt.ActorId), ("e", c.Evt.EventId));
+        return token;
+    }
+
+    private static async Task<Dictionary<string, object?>> TakeInvite(ApplyCtx c, string kind)
+    {
+        var token = c.Ps("token");
+        var rows = await c.Rows("SELECT * FROM proj.invites WHERE token=@t", ("t", token));
+        if (rows.Count == 0) throw new GuardException("BadInvite", "邀请链接无效");
+        var iv = rows[0];
+        if ((bool)iv["used"]!) throw new GuardException("BadInvite", "邀请链接已使用（一次性）");
+        if (Pg.S(iv["kind"]) != kind) throw new GuardException("BadInvite", "邀请链接类型不符");
+        if (Convert.ToDateTime(iv["expires_at"]) < DateTime.UtcNow) throw new GuardException("BadInvite", "邀请链接已过期，请操作员重新发送");
+        if (Pg.S(iv["user_id"]) != c.Ps("userId")) throw new GuardException("BadInvite", "邀请链接与账号不符");
+        await c.Exec("UPDATE proj.invites SET used=TRUE WHERE token=@t", ("t", token));
+        return iv;
+    }
+
+    private static async Task AccountActivated(ApplyCtx c)
+    {
+        await TakeInvite(c, "activate");
+        var pwdHash = c.Ps("pwdHash"); var opHash = c.Ps("opHash");
+        if (pwdHash.Length == 0 || opHash.Length == 0) throw new GuardException("BadInvite", "激活须本人设置登录密码与操作密码");
+        await c.Exec("UPDATE proj.accounts SET pwd_hash=@p, op_hash=@o, status='Active' WHERE user_id=@u",
+            ("p", pwdHash), ("o", opHash), ("u", c.Ps("userId")));
+        c.Impact($"账号激活：{c.Ps("userId")} 已本人设置登录密码与操作密码（哈希存证，明文不入链）");
+    }
+
+    private static async Task LoginPasswordReset(ApplyCtx c)
+    {
+        await TakeInvite(c, "reset_login");
+        var pwdHash = c.Ps("pwdHash");
+        if (pwdHash.Length == 0) throw new GuardException("BadInvite", "须本人设置新登录密码");
+        await c.Exec("UPDATE proj.accounts SET pwd_hash=@p WHERE user_id=@u", ("p", pwdHash), ("u", c.Ps("userId")));
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", c.Ps("userId")));
+        c.Impact($"登录密码重置：{c.Ps("userId")} 本人经一次性链接自设新密码，原会话全部失效");
+    }
+
+    private static async Task OpSecretReset(ApplyCtx c)
+    {
+        await TakeInvite(c, "reset_op");
+        var opHash = c.Ps("opHash");
+        if (opHash.Length == 0) throw new GuardException("BadInvite", "须本人设置新操作密码");
+        await c.Exec("UPDATE proj.accounts SET op_hash=@o WHERE user_id=@u", ("o", opHash), ("u", c.Ps("userId")));
+        c.Impact($"操作密码重置：{c.Ps("userId")} 本人经一次性链接自设新操作密码，旧操作密码立即失效");
+    }
+
+    private static async Task LoginPasswordChanged(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.accounts SET pwd_hash=@p WHERE user_id=@u", ("p", c.Ps("pwdHash")), ("u", c.Ps("userId")));
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", c.Ps("userId")));
+        c.Impact($"登录密码修改：{c.Ps("userId")} 本人自改，原会话失效");
+    }
+
+    private static async Task OpSecretChanged(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.accounts SET op_hash=@o WHERE user_id=@u", ("o", c.Ps("opHash")), ("u", c.Ps("userId")));
+        c.Impact($"操作密码设置/修改：{c.Ps("userId")} 本人自设（操作员不可查看）");
+    }
+
+    private static async Task ResetInvited(ApplyCtx c)
+    {
+        var kind = c.Ps("kind");
+        if (kind is not ("reset_login" or "reset_op" or "activate")) throw new GuardException("BadInvite", "邀请类型无效");
+        var token = c.Ps("token");
+        await c.Exec("INSERT INTO proj.invites(token,user_id,kind,expires_at,used,created_by,source_event_id) VALUES(@t,@u,@k,@ex,FALSE,@by,@e)",
+            ("t", token), ("u", c.Ps("userId")), ("k", kind), ("ex", c.Evt.OccurredAt.UtcDateTime.AddHours(24)), ("by", c.Evt.ActorId), ("e", c.Evt.EventId));
+        c.Impact($"重置/激活邀请已发起：{c.Ps("userId")}（{kind}，24小时一次性链接）；操作员仅发送链接，不能获知或代设密码");
+    }
+
+    private static async Task ResolutionComment(ApplyCtx c)
+    {
+        var no = c.Ps("resolutionNo");
+        var rows = await c.Rows("SELECT body,comments FROM proj.resolutions WHERE resolution_no=@n", ("n", no));
+        if (rows.Count == 0) throw new GuardException("NoResolution", "议案不存在");
+        var comments = (JsonArray)Pg.J(rows[0]["comments"]);
+        comments.Add(new JsonObject { ["by"] = c.Evt.ActorId, ["role"] = c.Ps("role"), ["text"] = c.Ps("comment"), ["at"] = AtO(c.Evt.OccurredAt) });
+        await c.ExecJ("UPDATE proj.resolutions SET comments=@c WHERE resolution_no=@n", new[] { ("c", (JsonNode?)comments) }, ("n", no));
+        c.Impact($"质询/意见留痕：{c.Evt.ActorId} 对议案 {no} 提出意见（列席质询不表决）");
     }
 
     private static async Task LegalEntryAdded(ApplyCtx c)

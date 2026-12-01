@@ -73,6 +73,9 @@ public class MiscTests : IAsyncLifetime
             ["password"] = "C#12345", ["realName"] = "卡罗尔", ["idNumber"] = "110101199201016789"
         }, Fixture.Ev("股东会决议+身份证明"));
         Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.accounts WHERE username='carol' AND real_name='卡罗尔'"));
+        // 密码本人自设：新增账号待激活+一次性邀请链接，操作员不可知密码
+        Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.accounts WHERE username='carol' AND status='Pending'"));
+        Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.invites WHERE user_id='carol' AND kind='activate' AND used=FALSE"));
         // 缺身份证 → 拒绝
         await _f.RecordResolution("RES-A2", "AccountManage", new JsonObject { ["username"] = "dave" });
         var ex = await _f.SubmitFails("AccountAdded", "op", "RES-A2", new JsonObject

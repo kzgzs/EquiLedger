@@ -12,6 +12,8 @@ namespace EquiLedger.Api;
 
 public static class Endpoints
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string code, DateTime exp)> Captchas = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int n, DateTime until)> Lockouts = new();
     private static async Task<Caller?> Auth(HttpRequest req, Db db)
     {
         var h = req.Headers.Authorization.ToString();
@@ -62,20 +64,170 @@ public static class Endpoints
         app.MapPost("/api/login", async (JsonObject body) =>
         {
             if (LicenseGate.UiLocked) return Deny("授权未激活或已失效：请先在授权页输入授权证书激活");
+            var username = body["username"]?.GetValue<string>() ?? "";
+            // 登录验证码（数字+字母）+ 失败锁定：防脚本撞库
+            var cid = body["captchaId"]?.GetValue<string>() ?? "";
+            var ctext = (body["captchaText"]?.GetValue<string>() ?? "").Trim().ToUpperInvariant();
+            if (!Captchas.TryRemove(cid, out var cap) || cap.exp < DateTime.UtcNow || cap.code != ctext)
+                return Results.Json(new { error = "验证码错误或已过期，请刷新重试" }, statusCode: 401);
+            if (Lockouts.TryGetValue(username, out var lk) && lk.until > DateTime.UtcNow)
+                return Results.Json(new { error = "失败次数过多，账号临时锁定10分钟" }, statusCode: 403);
             await using var conn = db.App();
-            var rows = await conn.Rows("SELECT * FROM proj.accounts WHERE username=@u", ("u", body["username"]?.GetValue<string>() ?? ""));
-            if (rows.Count == 0 || !Crypto.VerifyPassword(body["password"]?.GetValue<string>() ?? "", Pg.S(rows[0]["pwd_hash"])))
-                return Results.Json(new { error = "用户名或密码错误" }, statusCode: 401);
+            var rows = await conn.Rows("SELECT * FROM proj.accounts WHERE username=@u", ("u", username));
+            if (rows.Count == 0 || Pg.S(rows[0]["status"]) == "Pending" || !Crypto.VerifyPassword(body["password"]?.GetValue<string>() ?? "", Pg.S(rows[0]["pwd_hash"])))
+            {
+                var n = (Lockouts.TryGetValue(username, out var cur) ? cur.n : 0) + 1;
+                Lockouts[username] = (n, n >= 5 ? DateTime.UtcNow.AddMinutes(10) : DateTime.MinValue);
+                return Results.Json(new { error = Pg.S(rows.Count > 0 ? rows[0]["status"] : "") == "Pending" ? "账号待激活：请通过操作员发送的邀请链接自行设置密码" : "用户名或密码错误" }, statusCode: 401);
+            }
+            Lockouts.TryRemove(username, out _);
             if (!(bool)rows[0]["enabled"]!) return Results.Json(new { error = "账号已停用" }, statusCode: 403);
             var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
             await conn.Exec("INSERT INTO proj.sessions(token,user_id,created_at) VALUES(@t,@u,@now)", ("t", token), ("u", rows[0]["user_id"]), ("now", DateTime.UtcNow));
             return Results.Json(new { token, userId = rows[0]["user_id"], role = rows[0]["role"], displayName = rows[0]["display_name"], frozen = rows[0]["frozen"], partyId = rows[0]["party_id"] is DBNull ? null : rows[0]["party_id"] });
         });
 
+        // 登录验证码：服务端生成数字+字母 SVG，5分钟一次性
+        app.MapGet("/api/captcha", () =>
+        {
+            const string chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+            var code = new string(Enumerable.Range(0, 4).Select(_ => chars[System.Security.Cryptography.RandomNumberGenerator.GetInt32(chars.Length)]).ToArray());
+            var id = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+            Captchas[id] = (code, DateTime.UtcNow.AddMinutes(5));
+            var rnd = new Random();
+            var glyphs = string.Join("", code.Select((ch, i) => $"<text x='{12 + i * 26}' y='{30 + rnd.Next(-4, 5)}' font-size='24' font-family='Consolas,monospace' fill='#3a4a6b' transform='rotate({rnd.Next(-18, 19)} {12 + i * 26} 30)'>{ch}</text>"));
+            var noise = string.Join("", Enumerable.Range(0, 5).Select(_ => $"<line x1='{rnd.Next(0, 110)}' y1='{rnd.Next(0, 44)}' x2='{rnd.Next(0, 110)}' y2='{rnd.Next(0, 44)}' stroke='#9aa7c7' stroke-width='1'/>"));
+            var svg = $"<svg xmlns='http://www.w3.org/2000/svg' width='118' height='44'><rect width='118' height='44' fill='#eef1f8'/>{noise}{glyphs}</svg>";
+            return Results.Json(new { id, svg });
+        });
+
         app.MapGet("/api/me", async (HttpRequest req) =>
         {
             var c = await Auth(req, db);
             return c is null ? Deny("未登录") : Results.Json(new { c.UserId, c.Role, c.PartyId, c.Enabled, c.Frozen });
+        });
+
+        // ---------- 邀请激活/重置与个人凭据：操作员只发一次性链接，密码/操作密码本人自设、操作员不可见 ----------
+        app.MapGet("/api/invite-info", async (string token) =>
+        {
+            await using var conn = db.App();
+            var rows = await conn.Rows("SELECT i.user_id,i.kind,i.used,i.expires_at,a.display_name,a.role FROM proj.invites i JOIN proj.accounts a ON a.user_id=i.user_id WHERE i.token=@t", ("t", token));
+            if (rows.Count == 0) return Results.Json(new { error = "链接无效" }, statusCode: 404);
+            var r = rows[0];
+            if ((bool)r["used"]! || Convert.ToDateTime(r["expires_at"]) < DateTime.UtcNow) return Results.Json(new { error = "链接已使用或已过期，请操作员重新发送" }, statusCode: 410);
+            return Results.Json(new { userId = r["user_id"], displayName = r["display_name"], role = r["role"], kind = r["kind"] });
+        });
+
+        app.MapPost("/api/invite-accept", async (JsonObject body) =>
+        {
+            var token = body["token"]?.GetValue<string>() ?? "";
+            await using var conn = db.App();
+            var iv = await conn.Rows("SELECT * FROM proj.invites WHERE token=@t", ("t", token));
+            if (iv.Count == 0) return Results.Json(new { error = "链接无效" }, statusCode: 404);
+            var userId = Pg.S(iv[0]["user_id"]); var kind = Pg.S(iv[0]["kind"]);
+            var acc = await conn.Rows("SELECT role,party_id,enabled,frozen FROM proj.accounts WHERE user_id=@u", ("u", userId));
+            if (acc.Count == 0) return Results.Json(new { error = "账号不存在" }, statusCode: 404);
+            var pwd = body["password"]?.GetValue<string>() ?? "";
+            var op = body["opSecret"]?.GetValue<string>() ?? "";
+            if (kind is "activate" or "reset_login" && pwd.Length < 8) return Results.Json(new { error = "登录密码至少8位" }, statusCode: 400);
+            if (kind is "activate" or "reset_op" && op.Length < 8) return Results.Json(new { error = "操作密码至少8位" }, statusCode: 400);
+            var type = kind switch { "activate" => "AccountActivated", "reset_login" => "LoginPasswordReset", _ => "OpSecretReset" };
+            var payload = new JsonObject { ["token"] = token, ["userId"] = userId };
+            if (kind is "activate" or "reset_login") payload["pwdHash"] = Crypto.HashPassword(pwd);
+            if (kind is "activate" or "reset_op") payload["opHash"] = Crypto.HashPassword(op);
+            var caller = new Caller(userId, Pg.S(acc[0]["role"]), acc[0]["party_id"] as string, (bool)acc[0]["enabled"]!, (bool)acc[0]["frozen"]!);
+            var draft = new EventStore.Draft(type, userId, null, new JsonArray(new JsonObject { ["name"] = "本人凭据自设", ["hash"] = HashChain.Sha256(token + userId) }), payload);
+            try
+            {
+                await using var c2 = db.App();
+                await Guard.Validate(c2, draft, caller);
+                var e = await store.Append(draft);
+                return Results.Json(new { ok = true, hash = e.Hash });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message }, statusCode: 403); }
+        });
+
+        app.MapPost("/api/invite", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可发起邀请/重置（只发链接，不能获知密码）");
+            var userId = body["userId"]?.GetValue<string>() ?? "";
+            var kind = body["kind"]?.GetValue<string>() ?? "reset_login";
+            var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+            var draft = new EventStore.Draft("ResetInvited", c.UserId, null, new JsonArray(), new JsonObject { ["userId"] = userId, ["kind"] = kind, ["token"] = token });
+            try
+            {
+                await using var conn = db.App();
+                await Guard.Validate(conn, draft, c);
+                await store.Append(draft);
+                return Results.Json(new { ok = true, token, link = $"/#invite={token}" });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message }, statusCode: 403); }
+        });
+
+        app.MapGet("/api/invites", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可查看邀请链接");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT i.token,i.user_id,i.kind,i.expires_at,i.used,a.display_name,a.status FROM proj.invites i JOIN proj.accounts a ON a.user_id=i.user_id ORDER BY i.expires_at DESC LIMIT 100")));
+        });
+
+        app.MapGet("/api/accounts", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可管理账号（且不可查看任何密码）");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT user_id,username,display_name,role,party_id,status,enabled,frozen,(op_hash IS NOT NULL) AS has_op FROM proj.accounts ORDER BY username")));
+        });
+
+        app.MapGet("/api/my-profile", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var r = (await conn.Rows("SELECT user_id,display_name,role,party_id,real_name,id_number,op_hash,status FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)))[0];
+            var id = Pg.S(r["id_number"]);
+            return Results.Json(new
+            {
+                userId = r["user_id"], displayName = r["display_name"], role = r["role"], partyId = r["party_id"] is DBNull ? null : r["party_id"],
+                realName = r["real_name"], idMasked = id.Length >= 10 ? id[..6] + "********" + id[^4..] : id,
+                hasOp = r["op_hash"] is not DBNull, status = r["status"]
+            });
+        });
+
+        app.MapPost("/api/my-password", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var hash = Pg.S(await conn.Scalar("SELECT pwd_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)));
+            if (!Crypto.VerifyPassword(body["oldPassword"]?.GetValue<string>() ?? "", hash)) return Deny("原登录密码错误");
+            var np = body["newPassword"]?.GetValue<string>() ?? "";
+            if (np.Length < 8) return Deny("新登录密码至少8位");
+            var draft = new EventStore.Draft("LoginPasswordChanged", c.UserId, null, new JsonArray(), new JsonObject { ["userId"] = c.UserId, ["pwdHash"] = Crypto.HashPassword(np) });
+            await using var c2 = db.App();
+            await Guard.Validate(c2, draft, c);
+            await store.Append(draft);
+            return Results.Json(new { ok = true, relogin = true });
+        });
+
+        app.MapPost("/api/my-op", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var row = (await conn.Rows("SELECT pwd_hash,op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)))[0];
+            if (!Crypto.VerifyPassword(body["loginPassword"]?.GetValue<string>() ?? "", Pg.S(row["pwd_hash"]))) return Deny("登录密码核验失败");
+            var oldOp = row["op_hash"] as string;
+            if (oldOp != null && !Crypto.VerifyPassword(body["oldOp"]?.GetValue<string>() ?? "", oldOp)) return Deny("原操作密码错误");
+            var np = body["newOp"]?.GetValue<string>() ?? "";
+            if (np.Length < 8) return Deny("操作密码至少8位");
+            var draft = new EventStore.Draft("OpSecretChanged", c.UserId, null, new JsonArray(), new JsonObject { ["userId"] = c.UserId, ["opHash"] = Crypto.HashPassword(np) });
+            await using var c2 = db.App();
+            await Guard.Validate(c2, draft, c);
+            await store.Append(draft);
+            return Results.Json(new { ok = true });
         });
 
         // ---------- 通用事件提交（治理守卫 → 事件入链 → 自动联动） ----------
@@ -86,6 +238,16 @@ public static class Endpoints
             var type = body["type"]?.GetValue<string>() ?? "";
             var payload = (JsonObject?)body["payload"] ?? new JsonObject();
             var evidence = body["evidence"] ?? new JsonArray();
+            // 重要操作二次认证：操作密码仅在此核验，明文剔除绝不入链
+            if (Guard.CriticalOps.Contains(type))
+            {
+                await using var oc = db.App();
+                var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", caller.UserId)) as string;
+                if (opHash == null) return Deny("重要操作需先在本人的「个人账号」页设置操作密码");
+                var opSecret = body["opSecret"]?.GetValue<string>() ?? "";
+                if (!Crypto.VerifyPassword(opSecret, opHash)) return Deny("操作密码错误：重要操作二次认证未通过");
+                payload["opVerified"] = true;
+            }
             var draft = new EventStore.Draft(type, caller.UserId, body["resolutionNo"]?.GetValue<string>(), evidence, payload);
             try
             {
@@ -112,7 +274,7 @@ public static class Endpoints
         });
 
         // ---------- 只读视图（股东全量知情权；管理员无业务读取权） ----------
-        string[] ReadRoles = { "Operator", "Shareholder", "Supervisor", "Employee", "BackupOperator", "FormerOperator" };
+        string[] ReadRoles = { "Operator", "Shareholder", "Supervisor", "Employee", "BackupOperator", "FormerOperator", "Chairman", "Director" };
 
         app.MapGet("/api/dashboard", async (HttpRequest req) =>
         {

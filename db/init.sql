@@ -597,3 +597,24 @@ CREATE TABLE IF NOT EXISTS proj.biz_records (
 );
 CREATE INDEX IF NOT EXISTS idx_biz_kind ON proj.biz_records(kind, at DESC);
 GRANT SELECT, INSERT, UPDATE ON proj.biz_records TO equi_app;
+
+-- 身份权限与安全基础：操作密码/账号状态/三会表决主体/质询/一次性邀请链接（幂等迁移）
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS op_hash TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Active'; -- Active/Pending(待本人激活)
+ALTER TABLE proj.resolutions ADD COLUMN IF NOT EXISTS body TEXT NOT NULL DEFAULT 'Shareholders'; -- Shareholders/Board/Supervisory
+ALTER TABLE proj.resolutions ADD COLUMN IF NOT EXISTS comments JSONB NOT NULL DEFAULT '[]';
+CREATE TABLE IF NOT EXISTS proj.invites (
+    token TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, -- activate/reset_login/reset_op
+    expires_at TIMESTAMPTZ NOT NULL, used BOOLEAN NOT NULL DEFAULT FALSE,
+    created_by TEXT NOT NULL, source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE ON proj.invites TO equi_app;
+-- 旧投影表决/质询时间戳微秒精度修复（事件链不动；timestamptz 仅微秒，保证重放逐字可复算；幂等）
+UPDATE proj.resolutions r SET votes = (
+    SELECT COALESCE(jsonb_agg(jsonb_set(v, '{at}', to_jsonb(regexp_replace(v->>'at', '(\.\d{6})\d\+', '\10+')))), '[]'::jsonb)
+    FROM jsonb_array_elements(r.votes) v)
+WHERE r.votes::text ~ '\.\d{7}\+';
+UPDATE proj.resolutions r SET comments = (
+    SELECT COALESCE(jsonb_agg(jsonb_set(v, '{at}', to_jsonb(regexp_replace(v->>'at', '(\.\d{6})\d\+', '\10+')))), '[]'::jsonb)
+    FROM jsonb_array_elements(r.comments) v)
+WHERE r.comments::text ~ '\.\d{7}\+';

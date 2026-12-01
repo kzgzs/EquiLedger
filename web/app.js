@@ -70,7 +70,8 @@ const EVENT_CN = {
   ScanReviewResolved: '扫码复核', QualityInspected: '质检登记', LogisticsScanned: '物流扫码', SalesScanned: '销售扫码',
   EmployeeShareSubscription: '员工入股', EmployeeShareGranted: '公司分股',
   CompanyInfoChanged: '公司信息变更', OperatorHandover: '操作员移交', TodoCompleted: '待办办结', AccountAdded: '新增成员账号',
-  EvidenceUploaded: '依据上传', SecurityAlert: '安全告警', AccountStatusChanged: '账号启停', LegalEntryAdded: '法务库新增条目'
+  EvidenceUploaded: '依据上传', SecurityAlert: '安全告警', AccountStatusChanged: '账号启停', LegalEntryAdded: '法务库新增条目',
+  AccountActivated: '账号本人激活', LoginPasswordReset: '登录密码重置', OpSecretReset: '操作密码重置', LoginPasswordChanged: '登录密码修改', OpSecretChanged: '操作密码设置/修改', ResetInvited: '重置/激活邀请', ResolutionComment: '议案质询/意见'
 };
 const RULE_CN = {
   'Charter.Voting': '章程·表决规则', 'Charter.ExitValuation': '章程·退股估值', 'Charter.Dividend': '章程·分红政策',
@@ -99,13 +100,40 @@ const cnSub = (map, v) => map[v] ? `${map[v]} <code class="hint">${esc(v)}</code
 // ---------- 登录 / 设立 ----------
 async function login() {
   try {
-    const j = await api('/api/login', 'POST', { username: $('loginUser').value, password: $('loginPass').value });
+    const j = await api('/api/login', 'POST', { username: $('loginUser').value, password: $('loginPass').value, captchaId: CAP_ID, captchaText: $('capText').value });
     TOKEN = j.token; localStorage.setItem('equi_token', TOKEN);
     await boot();
+  } catch (e) { $('authMsg').className = 'msg err'; $('authMsg').textContent = e.message; loadCaptcha(); }
+}
+let CAP_ID = '';
+async function loadCaptcha() {
+  try { const j = await (await fetch('/api/captcha')).json(); CAP_ID = j.id; $('capImg').innerHTML = j.svg; $('capText').value = ''; } catch { }
+}
+// 邀请激活/重置：一次性链接，本人自设密码，操作员不可见
+let IV_TOKEN = '', IV_KIND = '';
+async function initInvite() {
+  const m = location.hash.match(/invite=([a-f0-9]+)/);
+  if (!m) return;
+  IV_TOKEN = m[1];
+  try {
+    const j = await (await fetch('/api/invite-info?token=' + IV_TOKEN)).json();
+    if (j.error) throw new Error(j.error);
+    IV_KIND = j.kind;
+    $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('inviteView').style.display = 'block';
+    $('ivInfo').textContent = `${j.displayName}（${j.role}）· ${j.kind === 'activate' ? '账号激活' : j.kind === 'reset_login' ? '登录密码重置' : '操作密码重置'}：请核对本人身份后自行设置密码，链接一次性有效。`;
+    $('ivPass').style.display = j.kind === 'reset_op' ? 'none' : 'block';
+    $('ivOp').style.display = j.kind === 'reset_login' ? 'none' : 'block';
   } catch (e) { $('authMsg').className = 'msg err'; $('authMsg').textContent = e.message; }
 }
+async function acceptInvite() {
+  try {
+    const j = await api('/api/invite-accept', 'POST', { token: IV_TOKEN, password: $('ivPass').value, opSecret: $('ivOp').value });
+    $('ivMsg').className = 'msg ok'; $('ivMsg').textContent = '设置成功（哈希存证，明文不入链）。请返回登录。';
+    setTimeout(() => { $('inviteView').style.display = 'none'; $('authView').style.display = 'block'; history.replaceState(null, '', location.pathname); loadCaptcha(); }, 1500);
+  } catch (e) { $('ivMsg').className = 'msg err'; $('ivMsg').textContent = e.message; }
+}
 // ---------- 设立向导（可视化表格） ----------
-const ROLES = [['Operator', '授权操作员'], ['BackupOperator', '后备操作员'], ['Shareholder', '股东'], ['Supervisor', '监事'], ['Admin', 'IT管理员'], ['Employee', '员工']];
+const ROLES = [['Operator', '授权操作员'], ['BackupOperator', '后备操作员'], ['Chairman', '董事长'], ['Director', '董事'], ['Shareholder', '股东'], ['Supervisor', '监事'], ['Admin', 'IT管理员'], ['Employee', '员工']];
 let MEMBERS = [];
 let WLS = [];
 function showSetup() { $('authView').style.display = 'none'; $('setupView').style.display = 'block'; if (!MEMBERS.length) loadPreset(true); }
@@ -119,7 +147,7 @@ function renderMembers() {
   $('memberTable').querySelector('tbody').innerHTML = MEMBERS.map((m, i) => `<tr>
     <td><select onchange="MEMBERS[${i}].role=this.value">${ROLES.map(r => `<option value="${r[0]}" ${m.role === r[0] ? 'selected' : ''}>${r[1]}</option>`).join('')}</select></td>
     <td><input value="${esc(m.username)}" oninput="MEMBERS[${i}].username=this.value" placeholder="登录名"></td>
-    <td><input value="${esc(m.password)}" oninput="MEMBERS[${i}].password=this.value" placeholder="密码"></td>
+    <td>${m.role === 'Operator' || m.role === 'BackupOperator' ? `<input type="password" value="${esc(m.password)}" oninput="MEMBERS[${i}].password=this.value" placeholder="登录密码(本人自设≥8位)"><input type="password" value="${esc(m.opSecret || '')}" oninput="MEMBERS[${i}].opSecret=this.value" placeholder="操作密码(本人自设≥8位)">` : '<span class="hint">本人经邀请链接自设</span>'}</td>
     <td><input value="${esc(m.realName)}" oninput="MEMBERS[${i}].realName=this.value" placeholder="身份证上的姓名"></td>
     <td><input value="${esc(m.idNumber)}" oninput="MEMBERS[${i}].idNumber=this.value" placeholder="18位身份证号" maxlength="18"></td>
     <td><input type="number" value="${esc(m.subscribed)}" oninput="MEMBERS[${i}].subscribed=this.value" placeholder="0"></td>
@@ -166,14 +194,18 @@ async function doSetup() {
   if (!MEMBERS.length) return setupErr('请至少添加一名成员');
   if (!MEMBERS.some(m => m.role === 'Operator')) return setupErr('必须有一名授权操作员（Operator）');
   for (const m of MEMBERS) {
-    if (!m.username || !m.password) return setupErr(`成员 ${m.realName || m.username || '(未命名)'} 缺登录名或密码`);
+    const isOp = m.role === 'Operator' || m.role === 'BackupOperator';
+    if (!m.username || (isOp && (!m.password || m.password.length < 8))) return setupErr(`成员 ${m.realName || m.username || '(未命名)'} 缺登录名或操作员本人登录密码(≥8位)`);
+    if (isOp && (!m.opSecret || m.opSecret.length < 8)) return setupErr(`操作员 ${m.username} 须本人自设操作密码(≥8位，重要操作二次认证用)`);
     if (!m.realName.trim()) return setupErr(`成员 ${m.username} 缺真实姓名（实名制）`);
     if (!/^\d{17}[\dXx]$/.test(m.idNumber.trim())) return setupErr(`成员 ${m.username} 身份证号须为18位`);
   }
   if (!confirm('请确认你填写的各项是否正确（企业全名/类型/成员实名/认缴额/治理参数）。\n\n取消 = 返回重新修改\n确认 = 正式载入公司到系统（设立仅一次，入链后不可撤销）')) return;
   const sub = m => Number(m.subscribed) || 0;
   const accounts = MEMBERS.map(m => {
-    const a = { username: m.username.trim(), displayName: m.realName.trim(), role: m.role, password: m.password, realName: m.realName.trim(), idNumber: m.idNumber.trim() };
+    const isOp = m.role === 'Operator' || m.role === 'BackupOperator';
+    const a = { username: m.username.trim(), displayName: m.realName.trim(), role: m.role, realName: m.realName.trim(), idNumber: m.idNumber.trim() };
+    if (isOp) { a.password = m.password; a.opSecret = m.opSecret; } // 其余成员密码由本人经邀请链接自设，操作员不可知
     if (sub(m) > 0) { a.partyId = m.username.trim(); a.subscribed = sub(m); }
     return a;
   });
@@ -196,7 +228,7 @@ async function doSetup() {
   };
   try {
     const j = await api('/api/setup', 'POST', payload);
-    $('setupMsg').className = 'msg ok'; $('setupMsg').textContent = '设立完成，事件哈希 ' + j.hash + '。请返回登录。';
+    $('setupMsg').className = 'msg ok'; $('setupMsg').textContent = '设立完成，事件哈希 ' + j.hash + '。其他成员账号待本人激活：请登录后在「系统管理→组织权限」复制邀请链接发送本人自设密码。请返回登录。';
     $('setupEntry').style.display = 'none';
     setTimeout(hideSetup, 1500);
   } catch (e) { setupErr(e.message); }
@@ -204,11 +236,12 @@ async function doSetup() {
 function setupErr(msg) { $('setupMsg').className = 'msg err'; $('setupMsg').textContent = msg; }
 // 已设立则不再显示设立向导
 fetch('/api/setup-status').then(r => r.json()).then(s => { if (s.founded) $('setupEntry').style.display = 'none'; }).catch(() => { });
+loadCaptcha(); initInvite();
 
 // ---------- 主框架 ----------
 // ---------- 主框架：一级功能领域常驻顶部，二级横向标签单行滚动 ----------
 const NAV_PRIMARY = [
-  ['dash', '总览', [['dash', '总览']]],
+  ['dash', '总览', [['dash', '总览'], ['account', '个人账号']]],
   ['todo', '待办', [['todo', '待办']]],
   ['gov', '企业治理', [['cap', '股权结构'], ['events', '事件流'], ['res', '决议'], ['submit', '操作员录入'], ['rules', '规则库'], ['audit', '审计验真']]],
   ['equity', '股东权益', [['div', '分红'], ['esop', '员工持股']]],
@@ -221,13 +254,25 @@ const NAV_PRIMARY = [
   ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
 ];
 const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
+// 角色可见菜单：治理身份只浏览+表决，不做日常操作；操作员全量；IT管理员仅账号安全
+const ROLE_TABS = {
+  Admin: ['account', 'syssec'],
+  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'analytics', 'audit', 'legal', 'report'],
+  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'analytics', 'audit', 'legal', 'report'],
+  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'legal'],
+  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'legal', 'contract', 'analytics'],
+  Employee: ['dash', 'account', 'quick'],
+  FormerOperator: ['dash', 'account', 'quick']
+};
+const visibleTabs = () => { const lim = ROLE_TABS[ME?.role]; return lim ? TABS.filter(t => lim.includes(t[0])) : TABS; };
 let curTab = 'dash';
 let curPrimary = null;
 const primaryOf = t => NAV_PRIMARY.find(p => p[2].some(x => x[0] === t))?.[0] || 'dash';
 function subTabsOf(pid) {
   const p = NAV_PRIMARY.find(x => x[0] === pid);
-  let tabs = p ? p[2] : [];
-  if (pid === 'dash' && matchMedia('(max-width:768px)').matches) tabs = [...tabs, ['quick', '移动快捷']];
+  const lim = ROLE_TABS[ME?.role];
+  let tabs = (p ? p[2] : []).filter(t => !lim || lim.includes(t[0]));
+  if (pid === 'dash' && matchMedia('(max-width:768px)').matches && (!lim || lim.includes('quick'))) tabs = [...tabs, ['quick', '移动快捷']];
   return tabs;
 }
 function renderSub(pid) {
@@ -241,7 +286,7 @@ async function boot() {
   try { ME = await api('/api/me'); } catch { TOKEN = ''; localStorage.removeItem('equi_token'); return; }
   $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'block';
   $('userBox').innerHTML = `<b>${esc(ME.userId)}</b> · ${esc(ME.role)} ${ME.frozen ? '<span class="tag err">已冻结</span>' : ''} <button class="ghost" onclick="logout()">退出</button>`;
-  $('tabs').innerHTML = NAV_PRIMARY.map(p => `<button id="prim-${p[0]}" onclick="openPrimary('${p[0]}')">${p[1]}</button>`).join('');
+  $('tabs').innerHTML = NAV_PRIMARY.map(p => [p[0], p[1], p[2].filter(t => { const lim = ROLE_TABS[ME.role]; return !lim || lim.includes(t[0]); })]).filter(p => p[2].length).map(p => `<button id="prim-${p[0]}" onclick="openPrimary('${p[0]}')">${p[1]}</button>`).join('');
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
 }
 function logout() { TOKEN = ''; localStorage.removeItem('equi_token'); location.reload(); }
@@ -269,7 +314,7 @@ const RENDER = {
       <div class="card"><div class="v">${d.openTodos}</div><div class="k">未结待办</div></div>
       <div class="card"><div class="v">${d.eventCount}</div><div class="k">链上事件</div></div>
     </div><h3>决议表决</h3>`;
-    const canVote = ME.role === 'Shareholder' || (ME.role === 'Operator' && ME.partyId);
+    const canVote = ME.partyId || ['Chairman', 'Director', 'Supervisor'].includes(ME.role);
     const pending = rs.filter(r => !r.passed);
     h += canVote
       ? (pending.length ? pending.map(r => `<div class="panel m-card"><span><b>${esc(r.resolution_no)}</b> ${esc(r.title)} <span class="tag dim">${cn(RESKIND_CN, r.kind)}</span></span><span class="row"><button onclick="quickVote('${esc(r.resolution_no)}',true)">赞成</button><button class="warn" onclick="quickVote('${esc(r.resolution_no)}',false)">反对</button></span></div>`).join('') : '<p class="hint">暂无待表决议案。</p>')
@@ -313,10 +358,12 @@ const RENDER = {
   },
   async res() {
     const rs = await api('/api/resolutions');
-    $('tabBody').innerHTML = '<h2>决议与表决（决策权在会议）</h2>' +
-      ((ME.role === 'Shareholder' || (ME.role === 'Operator' && ME.partyId)) ? `<div class="panel"><h3>股东表决</h3><div class="row"><input id="voteNo" placeholder="议案编号"><select id="voteApprove"><option value="true">赞成</option><option value="false">反对</option></select><button onclick="vote()">实名表决（利益相关自动回避）</button></div><div id="voteMsg" class="msg"></div></div>` : '') +
-      table([['resolution_no', '编号'], ['title', '事项'], ['kind', '类型'], ['passed', '通过'], ['consumed', '已执行'], ['params', '固化参数'], ['votes', '表决记录']], rs,
-        { kind: v => cnSub(RESKIND_CN, v), passed: v => tag(v ? '通过' : '未通过', { 通过: 'ok', 未通过: 'warn' }), consumed: v => v ? '是' : '否' });
+    const canVote = ME.partyId || ['Chairman', 'Director', 'Supervisor'].includes(ME.role);
+    $('tabBody').innerHTML = '<h2>决议与表决（股东会/董事会/监事会三套主体）</h2>' +
+      (canVote ? `<div class="panel"><h3>实名表决（股东会按章程股权权重；董事会/监事会一人一票；利益相关自动回避）</h3><div class="row"><input id="voteNo" placeholder="议案编号"><select id="voteApprove"><option value="true">赞成</option><option value="false">反对</option><option value="abstain">弃权</option></select><button onclick="vote()">表决入链</button></div><div id="voteMsg" class="msg"></div></div>` : '') +
+      table([['resolution_no', '编号'], ['title', '事项'], ['body', '决策机构'], ['kind', '类型'], ['passed', '通过'], ['consumed', '已执行'], ['params', '固化参数'], ['votes', '表决记录'], ['comments', '质询/意见']], rs,
+        { body: v => BODY_CN[v] || v, kind: v => cnSub(RESKIND_CN, v), passed: v => tag(v ? '通过' : '未通过', { 通过: 'ok', 未通过: 'warn' }), consumed: v => v ? '是' : '否', comments: v => (v && v.length) ? human(v) : '' });
+    $('tabBody').innerHTML += `<div class="panel"><h3>质询/意见（监事列席任何议案可质询，不表决）</h3><div class="row"><input id="rcNo" placeholder="议案编号"><input id="rcText" placeholder="质询或意见内容" style="flex:1"><button onclick="commentRes()">提交留痕</button></div><p id="rcMsg" class="msg"></p></div>`;
   },
   async rules() {
     const rs = await api('/api/rules');
@@ -544,6 +591,14 @@ const RENDER = {
     $('tabBody').innerHTML = '<h2>待办与告警</h2><p class="hint">办结=这件事在现实中办完了（如报税完成、参保完成）。操作员点「上传依据并办结」，选择办结凭证（回执/截图/文件）上传后自动办结入链，无需手填哈希。</p>' + table([['todo_id', '编号'], ['kind', '类型'], ['title', '事项'], ['status', '状态'], ['detail', '明细']], ts,
       { kind: v => tag(cn(TODO_CN, v), { 安全告警: 'err', 流水异常: 'err', 税务申报: 'warn', 强制分红提示: 'warn' }), status: v => tag(v, { Open: 'warn', Done: 'ok' }), todo_id: (v, r) => esc(v) + (r.status === 'Open' && ME.role === 'Operator' ? ` <button class="ghost" onclick="showDoneTodo('${esc(v)}')">上传依据并办结</button>` : '') });
   },
+  async account() {
+    const p = await api('/api/my-profile');
+    $('tabBody').innerHTML = `<h2>个人账号（凭据本人自设 · 操作员不可查看）</h2>
+    <div class="panel"><p class="row"><b>${esc(p.displayName)}</b> · ${esc((ROLES.find(r => r[0] === p.role) || [])[1] || p.role)} ${p.partyId ? '· 股东身份 ' + esc(p.partyId) : ''} · 实名 ${esc(p.realName || '')} · 证件 ${esc(p.idMasked || '')}</p>
+    <p class="hint">登录密码与操作密码仅本人设置、哈希存证；忘记时请操作员发送一次性重置链接（24小时有效），操作员不能查看或代设。重要操作（股权/分红执行/规则/更正/权限/大额资金等）须操作密码二次认证。</p></div>
+    <div class="card"><h4>修改登录密码</h4><div class="row"><input id="acOld" type="password" placeholder="原登录密码"><input id="acNew" type="password" placeholder="新登录密码(≥8位)"><button onclick="chgPwd()">修改（原会话失效）</button></div><p id="acMsg" class="msg"></p></div>
+    <div class="card"><h4>${p.hasOp ? '修改操作密码' : '设置操作密码（重要操作二次认证必需）'}</h4><div class="row"><input id="acLogin" type="password" placeholder="登录密码核验">${p.hasOp ? '<input id="acOldOp" type="password" placeholder="原操作密码">' : ''}<input id="acNewOp" type="password" placeholder="新操作密码(≥8位)"><button onclick="chgOp()">设置/修改</button></div><p id="acOpMsg" class="msg"></p></div>`;
+  },
   async events() {
     const es = await api('/api/events?limit=100');
     $('tabBody').innerHTML = '<h2>不可篡改事件流（Append-Only · 哈希链）</h2>' +
@@ -559,6 +614,7 @@ const RENDER = {
       <h3>2. 决议编号（执行/采集类可留空）</h3><input id="evRes" placeholder="如 RES-2026-001">
       <h3>3. 依据附件（上传自动入链存证）</h3><input type="file" id="evFile"><button class="blue" onclick="uploadEvidence()">上传依据</button><div id="evList" class="hint"></div>
       <h3>4. 业务参数（按中文提示填写，数字由引擎计算并与决议自动比对）</h3><div id="evFields"></div>
+      <div class="row" id="evOpRow" style="display:none"><b style="min-width:110px">操作密码</b><input id="evOp" type="password" placeholder="重要操作二次认证（本人操作密码）" style="flex:1"></div>
       <button onclick="submitEvent()">提交生效（入链 + 自动联动 + 推送）</button>
       <button class="warn" onclick="refuse()">一键拒绝违规指令并留痕（直达监事/全体股东）</button>
     </div><div><h3>提交结果 / 影响清单</h3><div id="evResult" class="msg"></div><div id="evImpacts"></div></div></div>`;
@@ -609,11 +665,22 @@ function closeModal() { $('modal').style.display = 'none'; }
 
 async function vote() {
   try {
-    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload: { resolutionNo: $('voteNo').value, partyId: ME.partyId, approve: $('voteApprove').value === 'true' }, evidence: [] });
+    const v = $('voteApprove').value;
+    const payload = { resolutionNo: $('voteNo').value, approve: v === 'true', abstain: v === 'abstain' };
+    if (ME.partyId) payload.partyId = ME.partyId;
+    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence: [] });
     $('voteMsg').className = 'msg ok'; $('voteMsg').textContent = '表决已入链：' + j.hash;
     openTab('res');
   } catch (e) { $('voteMsg').className = 'msg err'; $('voteMsg').textContent = e.message; }
 }
+async function commentRes() {
+  try {
+    const j = await api('/api/events', 'POST', { type: 'ResolutionComment', payload: { resolutionNo: $('rcNo').value, comment: $('rcText').value, role: ME.role }, evidence: [] });
+    $('rcMsg').className = 'msg ok'; $('rcMsg').textContent = '质询/意见已入链：' + j.hash.slice(0, 16) + '…';
+    openTab('res');
+  } catch (e) { $('rcMsg').className = 'msg err'; $('rcMsg').textContent = e.message; }
+}
+const BODY_CN = { Shareholders: '股东会', Board: '董事会', Supervisory: '监事会' };
 async function quickVote(no, approve) {
   try {
     const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload: { resolutionNo: no, partyId: ME.partyId, approve }, evidence: [] });
@@ -682,10 +749,57 @@ async function uploadEvidence() {
 async function evPost(type, payload, resNo, fileId, msgId) {
   const f = $(fileId)?.files?.[0];
   if (!f) { $(msgId).className = 'msg err'; $(msgId).textContent = '请先选择依据附件（凡变更必有依据）'; return null; }
+  const op = CRIT.has(type) ? await askOp() : null;
+  if (CRIT.has(type) && !op) { $(msgId).className = 'msg err'; $(msgId).textContent = '已取消：重要操作需本人操作密码二次认证'; return null; }
   const fd = new FormData(); fd.append('file', f);
   const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
   const j = await r.json(); if (!r.ok) throw new Error(j.error);
-  return api('/api/events', 'POST', { type, resolutionNo: resNo || null, payload, evidence: [{ name: j.fileName, hash: j.hash }] });
+  return api('/api/events', 'POST', { type, resolutionNo: resNo || null, payload, evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op || undefined });
+}
+// 重要操作清单（与服务端 Guard.CriticalOps 同口径）：操作密码二次认证
+const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged']);
+function askOp() {
+  return new Promise(res => {
+    let d = document.getElementById('opModal');
+    if (!d) {
+      d = document.createElement('div'); d.id = 'opModal';
+      d.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center';
+      d.innerHTML = `<div class="panel" style="max-width:380px"><h3>重要操作二次认证</h3><p class="hint">请输入本人操作密码（防冒用/胁迫越权；操作员不可查看他人操作密码）</p><input id="opModalInput" type="password" placeholder="操作密码"><div class="row"><button id="opModalOk">确认</button><button class="ghost" id="opModalNo">取消</button></div></div>`;
+      document.body.appendChild(d);
+    }
+    d.style.display = 'flex'; const inp = $('opModalInput'); inp.value = ''; inp.focus();
+    $('opModalOk').onclick = () => { d.style.display = 'none'; res(inp.value); };
+    $('opModalNo').onclick = () => { d.style.display = 'none'; res(null); };
+  });
+}
+async function chgPwd() {
+  try { await api('/api/my-password', 'POST', { oldPassword: $('acOld').value, newPassword: $('acNew').value }); $('acMsg').className = 'msg ok'; $('acMsg').textContent = '已修改，原会话失效，请重新登录。'; setTimeout(logout, 1500); }
+  catch (e) { $('acMsg').className = 'msg err'; $('acMsg').textContent = e.message; }
+}
+async function chgOp() {
+  try { await api('/api/my-op', 'POST', { loginPassword: $('acLogin').value, oldOp: $('acOldOp')?.value || '', newOp: $('acNewOp').value }); $('acOpMsg').className = 'msg ok'; $('acOpMsg').textContent = '操作密码已设置/修改（哈希存证）。'; openTab('account'); }
+  catch (e) { $('acOpMsg').className = 'msg err'; $('acOpMsg').textContent = e.message; }
+}
+async function sendInvite() {
+  try {
+    const j = await api('/api/invite', 'POST', { userId: $('ivUser').value, kind: $('ivKind').value });
+    $('ivSendMsg').className = 'msg ok'; $('ivSendMsg').textContent = '一次性链接（24小时）：' + location.origin + j.link + '（复制发送本人；操作员不可知密码）';
+    openTab('org');
+  } catch (e) { $('ivSendMsg').className = 'msg err'; $('ivSendMsg').textContent = e.message; }
+}
+function copyInvite(token) {
+  const link = location.origin + '/#invite=' + token;
+  (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => alert('链接已复制：' + link)).catch(() => prompt('复制以下链接发送本人：', link));
+}
+async function orgAccountsPanel() {
+  const [as, iv] = await Promise.all([api('/api/accounts'), api('/api/invites')]);
+  const RC = Object.fromEntries(ROLES);
+  return `<div class="panel"><h3>账号与邀请链接（操作员只发链接，不能获知/代设密码）</h3>` +
+    table([['username', '登录名'], ['display_name', '姓名'], ['role', '角色'], ['status', '状态'], ['has_op', '操作密码'], ['enabled', '启用'], ['frozen', '冻结']], as,
+      { role: v => RC[v] || v, status: v => tag(v === 'Active' ? '已激活' : '待激活', { 已激活: 'ok', 待激活: 'warn' }), has_op: v => v ? '已设' : '未设', enabled: v => v ? '是' : '否', frozen: v => v ? '是' : '否' }) +
+    `<div class="row"><input id="ivUser" placeholder="登录名"><select id="ivKind"><option value="reset_login">忘记登录密码</option><option value="reset_op">忘记操作密码</option><option value="activate">补发激活链接</option></select><button onclick="sendInvite()">生成一次性链接</button></div><p id="ivSendMsg" class="msg"></p>` +
+    table([['user_id', '账号'], ['kind', '类型'], ['expires_at', '过期'], ['used', '已用'], ['token', '链接']], iv,
+      { kind: v => ({ activate: '激活', reset_login: '重置登录密码', reset_op: '重置操作密码' })[v] || v, used: v => v ? '是' : '否', token: (v, r) => r.used ? '' : `<button class="ghost" onclick="copyInvite('${esc(v)}')">复制链接</button>` }) + `</div>`;
 }
 async function setSupEmail() {
   try { await evPost('SupervisionEmailSet', { email: $('grpEmail').value }, null, 'ngFile', 'ngMsg'); openTab('groups'); }
@@ -851,7 +965,9 @@ async function resolveReview() {
 }
 async function submitEvent() {
   try {
-    const j = await api('/api/events', 'POST', { type: $('evType').value, resolutionNo: $('evRes').value || null, payload: evCollect(), evidence: evEvidence });
+    const type = $('evType').value;
+    if (CRIT.has(type) && !$('evOp').value) { $('evResult').className = 'msg err'; $('evResult').textContent = '重要操作需填写本人操作密码（二次认证）'; return; }
+    const j = await api('/api/events', 'POST', { type, resolutionNo: $('evRes').value || null, payload: evCollect(), evidence: evEvidence, opSecret: CRIT.has(type) ? $('evOp').value : undefined });
     $('evResult').className = 'msg ok'; $('evResult').textContent = `已入链 seq=${j.seq}\n哈希 ${j.hash}`;
     $('evImpacts').innerHTML = '<h3>影响清单（自动传播，不可挑选）</h3>' + (j.impacts || []).map(i => `<div class="deriv">${esc(i)}</div>`).join('');
     evEvidence = []; $('evList').innerHTML = '';
@@ -952,7 +1068,8 @@ async function submitSponsor() {
 
 const TEMPLATES = {
   ResolutionRecorded: { resolutionNo: 'RES-2026-001', title: '事项', kind: 'Bonus', params: { employeeId: 'e1', amount: 2000 }, votes: [{ partyId: 'alice', approve: true }], passed: true },
-  ResolutionProposed: { resolutionNo: 'RES-2026-002', title: '议案', kind: 'PayrollChange', params: { subjectParty: 'alice' } },
+  ResolutionProposed: { resolutionNo: 'RES-2026-002', title: '议案', kind: 'PayrollChange', body: 'Shareholders', params: { subjectParty: 'alice' } },
+  ResolutionComment: { resolutionNo: 'RES-2026-002', comment: '质询或意见内容', role: 'Supervisor' },
   CapitalPaidIn: { partyId: 'alice', amount: 600000, premium: 0 },
   RevenueRecorded: { amount: 1000000, customer: '客户X' },
   ExpenseRecorded: { amount: 3000, category: '办公', payee: '供应商A', payeeAccount: '6222000011112222' },
@@ -1034,7 +1151,7 @@ const TEMPLATES = {
   OperatorHandover: { newOperatorUserId: 'backup-op' },
   TodoCompleted: { todoId: '待办编号' },
   LegalEntryAdded: { title: '事项名称（如：停车场收费纠纷应对）', keywords: '停车场 收费 纠纷', scenario: '什么情况下会遇到这件事', options: [{ label: '方案一', action: '具体怎么做', basis: '法律/政策依据' }], clauseTemplate: '可直接写入合同的条款文本（可空）' },
-  AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', password: 'N#12345', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' }
+  AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' }
 };
 // ---------- 操作员友好表单：模板自动生成中文输入项，全程无代码 ----------
 const PAY_CN = {
@@ -1061,7 +1178,8 @@ const PAY_CN = {
   flows: '流水明细', flowId: '流水号', direction: '收/支', flowDate: '流水日期', refEventId: '关联事件', targetEventId: '原事件编号', moduleId: '模块', targetState: '目标状态',
   investorId: '投资人编号', proofHash: '证明哈希', contractAmount: '合同金额', method: '核算方法', shareRatio: '持股比例', relation: '关系', newOperatorUserId: '新操作员账号', todoId: '待办编号',
   keywords: '关键词', scenario: '适用情形', options: '应对方案', label: '方案名', basis: '依据', clauseTemplate: '合同条款',
-  username: '登录名', displayName: '显示名', role: '角色', password: '初始密码', realName: '真实姓名', idNumber: '身份证号', industryTags: '行业标签'
+  username: '登录名', displayName: '显示名', role: '角色', password: '初始密码', realName: '真实姓名', idNumber: '身份证号', industryTags: '行业标签',
+  body: '决策机构', comment: '质询/意见', by: '提出人', text: '内容', at: '时间', abstain: '弃权', voteKey: '表决身份'
 };
 const cnKey = k => PAY_CN[k] || BIZ_CN[k] || k;
 function human(v) {
@@ -1118,7 +1236,7 @@ function evObj(o, prefix) {
   }
   return h;
 }
-function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); }
+function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); $('evOpRow').style.display = CRIT.has($('evType').value) ? 'flex' : 'none'; }
 function evCollect() {
   const out = {};
   document.querySelectorAll('#evFields [data-p]').forEach(el => {
@@ -1381,6 +1499,8 @@ for (const [tab, kinds] of Object.entries(MENU_BIZ)) {
     $('tabBody').innerHTML = `<h2>${TABS.find(t => t[0] === tab)?.[1] || tab}</h2>` + (links ? `<p class="row">关联视图：${links}</p>` : '') + await bizSection(kinds, '');
   };
 }
+const baseOrg = RENDER['org'];
+RENDER['org'] = async () => { await baseOrg(); if (ME.role === 'Operator') { try { $('tabBody').insertAdjacentHTML('beforeend', await orgAccountsPanel()); } catch (e) { } } };
 
 // ---------- 商业授权阶段界面（注入包生效；干净包社区模式零影响） ----------
 let LIC = null;

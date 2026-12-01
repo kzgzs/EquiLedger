@@ -76,20 +76,21 @@ public class Fixture : IAsyncLifetime
         return new Caller(userId, Pg.S(r["role"]), r["party_id"] as string, (bool)r["enabled"]!, (bool)r["frozen"]!);
     }
 
-    public async Task<EventRow> Submit(string type, string actor, string? resolutionNo, JsonObject payload, JsonArray? evidence = null)
+    public async Task<EventRow> Submit(string type, string actor, string? resolutionNo, JsonObject payload, JsonArray? evidence = null, bool opVerified = true)
     {
         var caller = actor == "founder" ? new Caller("founder", "Founder", null, true, false) : await GetCaller(actor);
         // 规范化：与 HTTP JSON 入口一致（JsonElement 底层），保证数值读取行为统一
         payload = (JsonObject)JsonNode.Parse(payload.ToJsonString())!;
+        if (opVerified && Guard.CriticalOps.Contains(type)) payload["opVerified"] = true; // 模拟 HTTP 层操作密码核验通过
         var ev = evidence is null ? Ev() : (JsonArray)JsonNode.Parse(evidence.ToJsonString())!;
         var draft = new EventStore.Draft(type, actor, resolutionNo, ev, payload);
         await using (var conn = Db.App()) await Guard.Validate(conn, draft, caller);
         return await Store.Append(draft);
     }
 
-    public async Task<GuardException> SubmitFails(string type, string actor, string? resolutionNo, JsonObject payload, JsonArray? evidence = null)
+    public async Task<GuardException> SubmitFails(string type, string actor, string? resolutionNo, JsonObject payload, JsonArray? evidence = null, bool opVerified = true)
     {
-        var ex = await Assert.ThrowsAsync<GuardException>(async () => await Submit(type, actor, resolutionNo, payload, evidence));
+        var ex = await Assert.ThrowsAsync<GuardException>(async () => await Submit(type, actor, resolutionNo, payload, evidence, opVerified));
         // 越权尝试告警入链（与 API 行为一致）
         await Store.Append(new EventStore.Draft("SecurityAlert", actor, null, new JsonArray(),
             new JsonObject { ["kind"] = ex.Kind, ["detail"] = new JsonObject { ["attemptedType"] = type, ["message"] = ex.Message } }));
@@ -127,6 +128,13 @@ public class Fixture : IAsyncLifetime
             ["charterRules"] = rules,
             ["whitelist"] = new JsonArray(new JsonObject { ["accountNo"] = "6222000011112222", ["holder"] = "供应商A" })
         }, Ev("章程+股东协议全文"));
+        // 非操作员成员经一次性邀请链接本人激活（模拟本人自设密码/操作密码）
+        foreach (var iv in await Rows("SELECT token,user_id FROM proj.invites WHERE kind='activate' AND used=FALSE"))
+            await Submit("AccountActivated", Pg.S(iv["user_id"]), null, new JsonObject
+            {
+                ["token"] = Pg.S(iv["token"]), ["userId"] = Pg.S(iv["user_id"]),
+                ["pwdHash"] = Crypto.HashPassword("T#12345"), ["opHash"] = Crypto.HashPassword("TOP#12345")
+            });
     }
 
     public async Task<string> SignContract(string contractId, string category, string type, JsonArray parties, string secrecy = "Internal", JsonArray? clauses = null, string? resolutionNo = null)

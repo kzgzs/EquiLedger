@@ -271,6 +271,13 @@ public static partial class Projection
             case "CompanyInfoChanged": await CompanyInfoChanged(c); break;
             case "LegalEntryAdded": await LegalEntryAdded(c); break;
             case "AccountAdded": await AccountAdded(c); break;
+            case "AccountActivated": await AccountActivated(c); break;
+            case "LoginPasswordReset": await LoginPasswordReset(c); break;
+            case "OpSecretReset": await OpSecretReset(c); break;
+            case "LoginPasswordChanged": await LoginPasswordChanged(c); break;
+            case "OpSecretChanged": await OpSecretChanged(c); break;
+            case "ResetInvited": await ResetInvited(c); break;
+            case "ResolutionComment": await ResolutionComment(c); break;
             default: throw new InvalidOperationException($"未知事件类型 {c.Evt.Type}");
         }
 

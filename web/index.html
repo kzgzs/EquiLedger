@@ -23,12 +23,21 @@
   <h2>登录</h2>
   <input id="loginUser" placeholder="用户名">
   <input id="loginPass" type="password" placeholder="密码">
+  <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button class="ghost" onclick="loadCaptcha()">刷新</button></div>
   <button onclick="login()">登录</button>
   <div id="setupEntry">
     <p class="hint">首次使用请先完成公司设立向导（仅一次，章程条款全体确认后入链固化）。</p>
     <button class="ghost" onclick="showSetup()">公司设立向导</button>
   </div>
   <div id="authMsg" class="msg"></div>
+</div>
+<div id="inviteView" class="panel narrow" style="display:none">
+  <h2>账号激活 / 凭据重置（本人操作）</h2>
+  <div id="ivInfo" class="hint"></div>
+  <input id="ivPass" type="password" placeholder="新登录密码（至少8位，本人自设）">
+  <input id="ivOp" type="password" placeholder="操作密码（至少8位，用于重要操作二次认证）">
+  <button onclick="acceptInvite()">本人确认并设置</button>
+  <div id="ivMsg" class="msg"></div>
 </div>
 
 <div id="setupView" class="panel setup-wide" style="display:none">
@@ -67,7 +76,7 @@
   <h3>第三步 · 成员名单（全员实名：真实姓名 + 身份证号）</h3>
   <p class="hint">股东人数不限，点「增加成员」添加；一人公司老板在 Operator 行填认缴额即兼唯一股东。身份证号仅用于实名存证，界面与接口一律脱敏。</p>
   <table id="memberTable">
-    <thead><tr><th>角色</th><th>登录名</th><th>密码</th><th>真实姓名</th><th>身份证号</th><th>认缴额（股东填）</th><th></th></tr></thead>
+    <thead><tr><th>角色</th><th>登录名</th><th>密码（仅操作员本人自设）</th><th>真实姓名</th><th>身份证号</th><th>认缴额（股东填）</th><th></th></tr></thead>
     <tbody></tbody>
   </table>
   <button class="ghost" onclick="addMember()">＋ 增加成员</button>

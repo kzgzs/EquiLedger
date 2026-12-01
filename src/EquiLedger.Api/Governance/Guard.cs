@@ -33,6 +33,15 @@ public static class Guard
     {
         "ExpenseRecorded", "ContractSigned", "EmployeeHired", "SalesOrderConfirmed"
     };
+    /// <summary>重要操作清单：需操作密码二次认证（股权/分红执行/规则/更正/权限/大额资金/关键处置）。</summary>
+    public static readonly HashSet<string> CriticalOps = new()
+    {
+        "ShareSubscription", "ShareTransfer", "ShareExit", "ShareholderDeceased", "DividendPaid",
+        "RuleActivated", "CorrectionRecorded", "ModuleSwitchChanged", "AccountAdded", "AccountStatusChanged",
+        "OperatorHandover", "PayrollPaid", "PurchasePaid", "LoanReceived", "LoanRepaid",
+        "IpCapitalized", "IpDisposed", "EsopGranted", "EsopExited", "VirtualDividendPaid",
+        "InvestmentMade", "CompanyInfoChanged"
+    };
     // 执行/采集类：执行已生效决议或锁定规则、只读采集，凭依据即可（全量留痕推送）
     private static readonly HashSet<string> ExecutionOrCollection = new()
     {
@@ -91,6 +100,12 @@ public static class Guard
             throw new GuardException("LicenseInvalid", "商业授权无效或离线超宽限：新增写入已冻结（读取/验真/证据包不受影响），请续订或恢复授权服务器连接");
         var t = d.Type;
         var p = d.Payload;
+        // 重要操作二次认证：关键事件必须经操作密码核验（HTTP 层核验后置 opVerified，明文绝不入链）；未设操作密码者同样拒绝（HTTP 提示先设置）
+        if (CriticalOps.Contains(t) && p["opVerified"]?.GetValue<bool>() != true)
+        {
+            var opHash = await conn.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", caller.UserId)) as string;
+            throw new GuardException("OpSecretRequired", opHash == null ? "重要操作需先在本人的「个人账号」页设置操作密码" : "重要操作需操作密码二次认证（防冒用/胁迫越权）");
+        }
         string Ps(string k) => p[k]?.GetValue<string>() ?? "";
         decimal Pd(string k) => ApplyCtx.JsonNum(p[k]);
         static void ValidateIdentity(JsonObject a)
@@ -128,16 +143,34 @@ public static class Guard
         }
         if (t is "ResolutionProposed" or "ResolutionRecorded")
         {
-            if (caller.Role is not ("Operator" or "Shareholder")) throw new GuardException("RoleDenied", "议案通道仅限股东/操作员");
+            if (caller.Role is not ("Operator" or "Shareholder" or "Chairman" or "Director")) throw new GuardException("RoleDenied", "议案通道仅限股东/董事/操作员");
             if (t == "ResolutionRecorded" && caller.Role != "Operator") throw new GuardException("RoleDenied", "线下决议纪要由操作员凭签名纪要入链");
             if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "议案/决议必须附材料或签名纪要（P4 凡变更必有依据）");
             return;
         }
         if (t == "ResolutionVoted")
         {
-            // 股东表决；一人公司老板可兼操作员与唯一股东（双身份），仅能为本人持股表决
+            // 三会表决：股东会凭股东身份(partyId)；董事会凭董事/董事长身份；监事会凭监事身份；具体资格与计票在投影按主体核验
+            var boardRole = caller.Role is "Chairman" or "Director" or "Supervisor";
             var soleOwner = caller.Role == "Operator" && caller.PartyId != null && Ps("partyId") == caller.PartyId;
-            if (caller.Role != "Shareholder" && !soleOwner) throw new GuardException("RoleDenied", "表决权限属股东（治理通道，非业务写入）");
+            if (caller.PartyId == null && !boardRole && !soleOwner) throw new GuardException("RoleDenied", "表决权限属股东/董事/监事（治理通道，非业务写入）");
+            return;
+        }
+        if (t == "ResolutionComment")
+        {
+            // 列席质询：监事可对任何议案质询；其余须为该主体合格表决人（投影核验）
+            if (caller.Role is not ("Supervisor" or "Chairman" or "Director" or "Shareholder" or "Operator")) throw new GuardException("RoleDenied", "质询通道仅限治理身份");
+            return;
+        }
+        if (t is "AccountActivated" or "LoginPasswordReset" or "OpSecretReset" or "LoginPasswordChanged" or "OpSecretChanged")
+        {
+            // 本人凭据自服务：只能改本人，操作员不可代设/查看他人密码
+            if (Ps("userId") != caller.UserId) throw new GuardException("RoleDenied", "凭据设置/修改仅限本人");
+            return;
+        }
+        if (t == "ResetInvited")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "仅操作员可发起重置/激活邀请（只能发链接，不能获知密码）");
             return;
         }
         if (t == "ContractAccessed")
