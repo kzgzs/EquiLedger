@@ -20,9 +20,16 @@ public static class Endpoints
         if (!h.StartsWith("Bearer ")) return null;
         var token = h[7..];
         await using var conn = db.App();
-        var rows = await conn.Rows(@"SELECT a.user_id,a.role,a.party_id,a.enabled,a.frozen FROM proj.sessions s
+        var rows = await conn.Rows(@"SELECT a.user_id,a.role,a.party_id,a.enabled,a.frozen,s.last_seen FROM proj.sessions s
             JOIN proj.accounts a ON a.user_id=s.user_id WHERE s.token=@t", ("t", token));
         if (rows.Count == 0) return null;
+        // 1.7.2 空闲自动退出：30分钟无操作会话失效（刷新页面也不会恢复登录态）
+        if (DateTime.UtcNow - (DateTime)rows[0]["last_seen"]! > TimeSpan.FromMinutes(30))
+        {
+            await conn.Exec("DELETE FROM proj.sessions WHERE token=@t", ("t", token));
+            return null;
+        }
+        await conn.Exec("UPDATE proj.sessions SET last_seen=@now WHERE token=@t", ("now", DateTime.UtcNow), ("t", token));
         var r = rows[0];
         return new Caller(Pg.S(r["user_id"]), Pg.S(r["role"]), r["party_id"] as string, (bool)r["enabled"]!, (bool)r["frozen"]!);
     }
@@ -84,7 +91,7 @@ public static class Endpoints
             Lockouts.TryRemove(username, out _);
             if (!(bool)rows[0]["enabled"]!) return Results.Json(new { error = "账号已停用" }, statusCode: 403);
             var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-            await conn.Exec("INSERT INTO proj.sessions(token,user_id,created_at) VALUES(@t,@u,@now)", ("t", token), ("u", rows[0]["user_id"]), ("now", DateTime.UtcNow));
+            await conn.Exec("INSERT INTO proj.sessions(token,user_id,created_at,last_seen) VALUES(@t,@u,@now,@now)", ("t", token), ("u", rows[0]["user_id"]), ("now", DateTime.UtcNow));
             return Results.Json(new { token, userId = rows[0]["user_id"], role = rows[0]["role"], displayName = rows[0]["display_name"], frozen = rows[0]["frozen"], partyId = rows[0]["party_id"] is DBNull ? null : rows[0]["party_id"] });
         });
 

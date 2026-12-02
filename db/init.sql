@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS proj.accounts (
 CREATE TABLE IF NOT EXISTS proj.sessions (
     token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL
 );
+-- 1.7.2 会话空闲自动退出：30分钟无操作服务端失效（last_seen 随每次鉴权刷新）
+ALTER TABLE proj.sessions ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE TABLE IF NOT EXISTS proj.company (
     id INT PRIMARY KEY DEFAULT 1,
     name TEXT NOT NULL, company_type TEXT NOT NULL,

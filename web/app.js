@@ -21,6 +21,7 @@ async function api(path, method = 'GET', body) {
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const r = await fetch(path, opt);
   const j = await r.json().catch(() => ({}));
+  if (TOKEN && (r.status === 401 || (r.status === 403 && j.error === '未登录'))) { idleOut('登录状态已失效（长时间无操作或会话过期），请重新登录。'); throw new Error(j.error || '登录已失效'); }
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
 }
@@ -204,6 +205,16 @@ async function boot() {
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
 }
 function logout() { TOKEN = ''; localStorage.removeItem('equi_token'); location.reload(); }
+// 1.7.2 空闲自动退出：30分钟无操作清会话回登录页（服务端同步失效，刷新不恢复）
+const IDLE_MS = 30 * 60 * 1000;
+let lastAct = Date.now();
+['click', 'keydown', 'touchstart', 'wheel'].forEach(ev => window.addEventListener(ev, () => { lastAct = Date.now(); }, { passive: true }));
+setInterval(() => { if (TOKEN && Date.now() - lastAct > IDLE_MS) idleOut('30分钟无操作已自动退出，请重新登录。'); }, 30000);
+function idleOut(msg) {
+  TOKEN = ''; localStorage.removeItem('equi_token'); ME = null;
+  $('mainView').style.display = 'none'; $('authView').style.display = 'block';
+  $('authMsg').className = 'msg err'; $('authMsg').textContent = msg;
+}
 async function openTab(t) {
   curTab = t;
   const pid = primaryOf(t);
@@ -508,6 +519,7 @@ const RENDER = {
   async account() {
     const p = await api('/api/my-profile');
     $('tabBody').innerHTML = `<h2>个人账号（资料与凭据本人自维护 · 操作员不可查看他人密码）</h2>
+    <p class="hint">安全提示：30分钟无操作自动退出登录（服务端会话同步失效，刷新不会恢复登录态）。</p>
     <div class="panel"><p class="row"><b>${esc(p.displayName)}</b> · ${esc((ROLES.find(r => r[0] === p.role) || [])[1] || p.role)} ${p.partyId ? '· 股东身份 ' + esc(p.partyId) : ''} · 实名 ${esc(p.realName || '')} · 证件 ${esc(p.idMasked || '')}</p>
     <p class="hint">登录密码与操作密码仅本人设置、PBKDF2 哈希存证（不可逆）；忘记时请操作员发送一次性重置链接（24小时有效），操作员不能查看或代设。重要操作须操作密码二次认证。姓名/身份证/银行/社保修改须二次核验并留痕；联系方式可自行修改。</p></div>
     <div class="card"><h4>个人实名与账户资料（修改须操作密码二次核验）</h4>
@@ -1432,6 +1444,14 @@ RENDER['org'] = async () => {
     try { $('tabBody').insertAdjacentHTML('beforeend', await orgHandoverPanel()); } catch (e) { }
     try { $('tabBody').insertAdjacentHTML('beforeend', await orgEmergencyPanel()); } catch (e) { }
   }
+};
+// 1.7.2 员工档案入口提示：人力资源页置顶档案管理/空白档案表下载入口
+const baseHr = RENDER['hr'];
+RENDER['hr'] = async () => {
+  await baseHr();
+  $('tabBody').insertAdjacentHTML('afterbegin', `<div class="panel"><h3>员工档案入口</h3>
+  <p class="hint">全员人员档案（员工/管理层/董事长/股东/监事/操作员）在「企业资源 → 档案管理」：查看全部表单、点击展开详细档案；空白A4档案表可下载打印，填写并贴工作证式相片后高清拍照交操作员上传建档（表内不含登录名/密码字段）。</p>
+  <div class="row"><button onclick="openTab('archives')">打开档案管理</button><button class="ghost" onclick="window.open('/archive-form.html','_blank')">下载空白档案表（A4打印）</button></div></div>`);
 };
 const baseRes = RENDER['res'];
 RENDER['res'] = async () => {
