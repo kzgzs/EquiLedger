@@ -56,8 +56,8 @@ public static class ScanGateway
     public static async Task<Outcome> Process(Db db, EventStore store, string deviceId, string ts, string sign, string barcode, string actor)
     {
         await using var conn = db.App();
-        var dv = (await conn.Rows("SELECT secret,enabled FROM proj.devices WHERE device_id=@d", ("d", deviceId))).FirstOrDefault();
-        if (dv is null || !(bool)dv["enabled"]!)
+        var dv = (await conn.Rows("SELECT d.enabled, s.secret FROM proj.devices d LEFT JOIN proj.device_secrets s ON s.device_id=d.device_id WHERE d.device_id=@d", ("d", deviceId))).FirstOrDefault();
+        if (dv is null || !(bool)dv["enabled"]! || dv["secret"] is null or DBNull)
             return new Outcome("DeviceDenied", await Log(db, deviceId, barcode, "DeviceDenied", "设备未注册或停用", new()), new(), "设备未注册或停用");
         if (!long.TryParse(ts, out var tss) || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - tss) > 300)
             return new Outcome("BadTimestamp", await Log(db, deviceId, barcode, "BadTimestamp", "时间戳超窗", new()), new(), "时间戳超窗（±300s）");

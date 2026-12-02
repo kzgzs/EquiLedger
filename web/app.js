@@ -480,7 +480,7 @@ const RENDER = {
     let h = `<h2>扫码自动采集网关</h2><p class="muted">统一设备适配协议：USB/串口/网络/厂商SDK/摄像头桥接器在企业现场运行（scripts/scan-bridge），HMAC 签名上传；系统不绑定品牌。条码只含唯一业务标识+校验码，扫码后系统查全量记录、验真、查重；<b>自动采集不等于自动相信</b>：异常隔离+人工复核+全程留痕。质检合格自动打包贴码；生产扫码进计件工资；仓库/物流/销售扫码自动入账。</p>
     <h3>采集设备</h3>` + table([['device_id', '设备'], ['name', '名称'], ['adapter', '适配器'], ['department', '部门'], ['enabled', '启用']], dv, { adapter: v => AD[v] || v, enabled: v => v ? '是' : '否' });
     h += `<div class="card"><h4>注册设备（操作员）</h4><div class="row"><input id="dvId" placeholder="设备ID DEV-01"><input id="dvName" placeholder="名称"><select id="dvAd">${Object.entries(AD).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="dvDept" placeholder="部门"><input type="file" id="dvFile"><button onclick="regDevice()">注册</button></div>
-    <div class="row"><input id="dvSecId" placeholder="设备ID"><button onclick="getSecret()">领取密钥(配置桥接器)</button><span id="dvSec" class="hint"></span></div><p id="dvMsg" class="msg"></p></div>
+    <div class="row"><input id="dvSecId" placeholder="设备ID"><button onclick="getSecret()">领取密钥(配置桥接器)</button><button onclick="rotateSecret()">轮换密钥(旧钥作废)</button><span id="dvSec" class="hint"></span></div><p id="dvMsg" class="msg"></p></div>
     <h3>业务包与条码（贴码打印）</h3>` + table([['packet_id', '包'], ['kind', '类型'], ['ref_id', '业务号'], ['barcode', '条码字符串'], ['status', '状态']], pk, { kind: v => KS[v] || v });
     h += `<div class="card"><h4>生成业务包/贴码（操作员）</h4><div class="row"><input id="pkId" placeholder="PK-1(可空)"><select id="pkKind" onchange="pkFields()">${Object.entries(KS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><input id="pkRef" placeholder="业务号(工单/物料/运单/订单)"></div>
     <div id="pkFields"></div>
@@ -900,6 +900,10 @@ async function getSecret() {
   try { const j = await api('/api/device-secret?deviceId=' + encodeURIComponent($('dvSecId').value)); $('dvSec').textContent = '密钥：' + j.secret + '（仅显示一次，请配置到桥接器）'; }
   catch (e) { $('dvSec').textContent = e.message; }
 }
+async function rotateSecret() {
+  try { const j = await api('/api/device-secret/rotate?deviceId=' + encodeURIComponent($('dvSecId').value), 'POST'); $('dvSec').textContent = '新密钥：' + j.secret + '（旧钥已作废；仅显示一次，请重新配置桥接器）'; }
+  catch (e) { $('dvSec').textContent = e.message; }
+}
 async function makePacket() {
   try { await evPost('ScanPacketCreated', { packetId: $('pkId').value, kind: $('pkKind').value, refId: $('pkRef').value, payload: pkCollect() }, null, 'pkFile', 'pkMsg'); openTab('scan'); }
   catch (e) { $('pkMsg').className = 'msg err'; $('pkMsg').textContent = e.message; }
@@ -953,7 +957,13 @@ async function doVerify() {
   const r = await api('/api/verify');
   $('verifyResult').innerHTML = r.ok
     ? `<div class="panel"><h2 style="color:var(--acc)">账本完整 ✅</h2><p>事件 ${r.eventsChecked} 条 · 哈希链连续 · 签名有效 · 投影与事件流重放逐表一致（误差 0.00）</p></div>`
-    : `<div class="panel"><h2 style="color:var(--err)">存在异常 ❌</h2>${humanHtml(r)}</div>`;
+    : `<div class="panel"><h2 style="color:var(--err)">存在异常 ❌</h2>${humanHtml(r)}<p class="hint">验真只读、不改正式数据。确认异常属投影被直改/漂移后，由操作员显式修复（单事务原子重放，失败自动回滚）。</p><button onclick="doRepair()">显式修复（操作员）</button></div>`;
+}
+async function doRepair() {
+  if (!confirm('修复将按事件流单事务原子重建正式投影（失败自动回滚）。继续？')) return;
+  $('verifyResult').innerHTML = '<p class="hint">修复中…</p>';
+  try { const j = await api('/api/verify/repair?confirm=true', 'POST'); $('verifyResult').innerHTML = j.ok ? '<div class="panel"><h2 style="color:var(--acc)">修复完成 ✅</h2><p>请再次验真确认误差 0.00。</p></div>' : humanHtml(j); }
+  catch (e) { $('verifyResult').innerHTML = '<p class="msg err">' + e.message + '</p>'; }
 }
 async function exportPkg() {
   const pkg = await api('/api/evidence-package');

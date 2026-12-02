@@ -4,6 +4,7 @@
 using System.Text.Json.Nodes;
 using EquiLedger.Core;
 using EquiLedger.Storage;
+using Npgsql;
 
 namespace EquiLedger.Engine;
 
@@ -12,6 +13,8 @@ public class Verifier
 {
     private readonly Db _db;
     private readonly EventStore _store;
+    // 1.8.0 进程级闸：并行测试/多请求下同一时刻仅一个临时库重建，避免 CREATE DATABASE 模板锁排队超时
+    private static readonly SemaphoreSlim VerifyGate = new(1, 1);
     public Verifier(Db db, EventStore store) { _db = db; _store = store; }
 
     // 参与比对的确定性投影表（sessions/accounts 为运营身份数据，notifications 只比内容）
@@ -29,14 +32,20 @@ public class Verifier
         "handovers", "emergency_cases", "archives", "form_templates",
         "seals", "seal_usages", "sign_records", "passkey_credentials", "signed_docs"
     };
-    // 仅参与重建不参与比对：邀请令牌为运营态（旧链重放会按新规则补生成，历史库无对应行）
-    private static readonly string[] TruncateOnly = { "invites" };
+    // 邀请令牌/会话/账号/设备密钥为运营态：临时库重放会生成但不参与比对（正式库亦不清空）
 
     public record TableDiff(string Table, long Missing, long Extra);
     public record Report(bool ChainOk, bool SignaturesOk, int EventsChecked, List<string> ChainErrors,
         List<TableDiff> Diffs, bool Ok, DateTimeOffset At);
 
     public async Task<Report> Verify()
+    {
+        await VerifyGate.WaitAsync();
+        try { return await VerifyCore(); }
+        finally { VerifyGate.Release(); }
+    }
+
+    private async Task<Report> VerifyCore()
     {
         return await _store.WithLock(async () =>
         {
@@ -60,52 +69,103 @@ public class Verifier
                 prev = e.Hash;
             }
 
-            // 快照当前投影 → 销毁重建 → 比对
+            // 1.8.0 隔离复算：临时数据库重放重建＋逐表行多重集比对；正式 proj 表全程只读（不 TRUNCATE、无清空/重建风险）
+            var tmpName = "equi_verify_" + Guid.NewGuid().ToString("N")[..12];
+            var tmpCs = new NpgsqlConnectionStringBuilder(_db.OwnerCs) { Database = tmpName }.ConnectionString;
+            var initPath = Environment.GetEnvironmentVariable("EQUI_INIT_SQL") ?? "/app/db/init.sql";
+            var tmpDb = new Db(tmpCs, tmpCs, initPath);
             await using (var owner = _db.Owner())
-            {
-                await owner.Exec("DROP SCHEMA IF EXISTS verify_rebuild CASCADE");
-                await owner.Exec("CREATE SCHEMA verify_rebuild");
-                foreach (var t in Tables)
-                    await owner.Exec($"CREATE TABLE verify_rebuild.{t} AS TABLE proj.{t}");
-                await owner.Exec("CREATE TABLE verify_rebuild.notifications AS SELECT channel,summary,source_event_id FROM proj.notifications");
-                await owner.Exec($"TRUNCATE {string.Join(",", Tables.Select(t => "proj." + t))} RESTART IDENTITY CASCADE");
-                await owner.Exec($"TRUNCATE {string.Join(",", TruncateOnly.Select(t => "proj." + t))} RESTART IDENTITY CASCADE");
-                await owner.Exec("TRUNCATE proj.notifications RESTART IDENTITY");
-            }
-
+                await owner.Exec($"CREATE DATABASE {tmpName} TEMPLATE template0");
             var diffs = new List<TableDiff>();
-            await using (var app2 = _db.App())
+            try
             {
-                await using var tx = await app2.BeginTransactionAsync();
-                foreach (var e in events)
+                await tmpDb.InitAsync();
+                await using (var app2 = tmpDb.App())
                 {
-                    var ctx = new ApplyCtx(app2, tx, e);
-                    await Projection.Apply(ctx);
-                    await Propagation.Run(ctx);
+                    await using var tx = await app2.BeginTransactionAsync();
+                    foreach (var e in events)
+                    {
+                        var ctx = new ApplyCtx(app2, tx, e);
+                        await Projection.Apply(ctx);
+                        await Propagation.Run(ctx);
+                    }
+                    await tx.CommitAsync();
                 }
-                await tx.CommitAsync();
-            }
-            // 系统预置法务知识为确定性参考数据：重建后同样注入，再参与比对
-            await LegalSeed.EnsureAsync(_db);
-
-            await using (var owner2 = _db.Owner())
-            {
+                // 系统预置法务知识为确定性参考数据：重建后同样注入，再参与比对
+                await LegalSeed.EnsureAsync(tmpDb);
+                await using var prod = _db.Owner();
+                await using var tmpc = tmpDb.Owner();
                 foreach (var t in Tables)
                 {
-                    var missing = Convert.ToInt64(await owner2.Scalar($"SELECT COUNT(*) FROM (SELECT * FROM verify_rebuild.{t} EXCEPT SELECT * FROM proj.{t}) x"));
-                    var extra = Convert.ToInt64(await owner2.Scalar($"SELECT COUNT(*) FROM (SELECT * FROM proj.{t} EXCEPT SELECT * FROM verify_rebuild.{t}) x"));
+                    var a = await prod.Rows($"SELECT * FROM proj.{t}");
+                    var b = await tmpc.Rows($"SELECT * FROM proj.{t}");
+                    var (missing, extra) = MultisetDiff(a, b);
                     if (missing > 0 || extra > 0) diffs.Add(new TableDiff(t, missing, extra));
                 }
                 // notifications 内容比对（推送状态为运营数据，不参与）
-                var nMissing = Convert.ToInt64(await owner2.Scalar("SELECT COUNT(*) FROM (SELECT channel,summary,source_event_id FROM verify_rebuild.notifications EXCEPT SELECT channel,summary,source_event_id FROM proj.notifications) x"));
-                await owner2.Exec("DROP SCHEMA verify_rebuild CASCADE");
+                var na = await prod.Rows("SELECT channel,summary,source_event_id FROM proj.notifications");
+                var nb = await tmpc.Rows("SELECT channel,summary,source_event_id FROM proj.notifications");
+                var (nMissing, _) = MultisetDiff(na, nb);
                 if (nMissing > 0) diffs.Add(new TableDiff("notifications", nMissing, 0));
+            }
+            finally
+            {
+                await using var owner = _db.Owner();
+                await owner.Exec($"DROP DATABASE IF EXISTS {tmpName} WITH (FORCE)");
             }
 
             var ok = chainErrors.Count == 0 && sigOk && diffs.Count == 0;
             return new Report(chainErrors.Count == 0, sigOk, events.Count, chainErrors, diffs, ok, DateTimeOffset.UtcNow);
         });
     }
+
+    /// <summary>1.8.0 显式修复（操作员确认后调用）：单事务内清空正式投影并从事件流重放，原子提交；失败整体回滚。日常 Verify 保持只读。</summary>
+    public async Task<bool> Repair()
+    {
+        await VerifyGate.WaitAsync();
+        try
+        {
+            return await _store.WithLock(async () =>
+            {
+                var events = await _store.ReadAll();
+                await using var owner = _db.Owner();
+                await using var tx = await owner.BeginTransactionAsync();
+                await owner.ExecTx($"TRUNCATE {string.Join(",", Tables.Select(t => "proj." + t))}, proj.invites, proj.notifications RESTART IDENTITY CASCADE", tx);
+                foreach (var e in events)
+                {
+                    var ctx = new ApplyCtx(owner, tx, e);
+                    await Projection.Apply(ctx);
+                    await Propagation.Run(ctx);
+                }
+                await tx.CommitAsync();
+                await LegalSeed.EnsureAsync(_db);
+                return true;
+            });
+        }
+        finally { VerifyGate.Release(); }
+    }
+
+    /// <summary>行多重集比对：missing=正式有而重建缺（重放丢失），extra=重建多出（重放虚构）。行按列名序＋不变格式规范化。</summary>
+    private static (long Missing, long Extra) MultisetDiff(List<Dictionary<string, object?>> prod, List<Dictionary<string, object?>> rebuilt)
+    {
+        var count = new Dictionary<string, long>();
+        foreach (var r in prod) { var k = RowKey(r); count[k] = count.GetValueOrDefault(k) + 1; }
+        foreach (var r in rebuilt) { var k = RowKey(r); count[k] = count.GetValueOrDefault(k) - 1; }
+        long missing = 0, extra = 0;
+        foreach (var v in count.Values) { if (v > 0) missing += v; else extra -= v; }
+        return (missing, extra);
+    }
+
+    private static string RowKey(Dictionary<string, object?> r) => string.Join("\u0001",
+        r.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Value switch
+        {
+            null or DBNull => "\u0000",
+            DateTime dt => dt.ToUniversalTime().ToString("O"),
+            DateTimeOffset dto => dto.UtcDateTime.ToString("O"),
+            decimal d => d.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            JsonNode j => j.ToJsonString(),
+            _ => Convert.ToString(kv.Value, System.Globalization.CultureInfo.InvariantCulture) ?? ""
+        }));
 
     /// <summary>司法友好证据包：事件链 + 公钥与签名 + 锚定记录 + 复算说明。</summary>
     public async Task<JsonObject> EvidencePackage()

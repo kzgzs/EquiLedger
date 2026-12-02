@@ -556,6 +556,11 @@ CREATE TABLE IF NOT EXISTS proj.devices (
     device_id TEXT PRIMARY KEY, name TEXT NOT NULL, adapter TEXT NOT NULL, department TEXT NOT NULL DEFAULT '',
     secret TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, source_event_id UUID NOT NULL
 );
+-- 1.8.0 设备密钥运营态：CSPRNG 生成、一次性领取、可轮换；不入事件重放比对（devices.secret 已废弃置空）
+CREATE TABLE IF NOT EXISTS proj.device_secrets (
+    device_id TEXT PRIMARY KEY, secret TEXT NOT NULL, claimed_at TIMESTAMPTZ, rotated_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON proj.device_secrets TO equi_app;
 CREATE TABLE IF NOT EXISTS proj.scan_packets (
     packet_id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL, payload JSONB NOT NULL,
     salt TEXT NOT NULL, check_code TEXT NOT NULL, barcode TEXT NOT NULL,
@@ -569,6 +574,8 @@ CREATE TABLE IF NOT EXISTS proj.piece_records (
     id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, process TEXT NOT NULL, qty NUMERIC(19,4) NOT NULL,
     period CHAR(7) NOT NULL, order_no TEXT, packet_id TEXT NOT NULL, source_event_id UUID NOT NULL
 );
+-- 1.8.0 一个业务包只允许一条计件记录（DB 兜底防重复入账）
+CREATE UNIQUE INDEX IF NOT EXISTS piece_packet_uniq ON proj.piece_records(packet_id);
 CREATE TABLE IF NOT EXISTS proj.quality_records (
     qc_id TEXT PRIMARY KEY, batch TEXT NOT NULL, product TEXT NOT NULL, inspector TEXT NOT NULL, standard TEXT NOT NULL,
     result TEXT NOT NULL, qty NUMERIC(19,4) NOT NULL, order_no TEXT, source_event_id UUID NOT NULL

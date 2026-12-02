@@ -48,7 +48,8 @@ public class AuditTests : IAsyncLifetime
         var report = await _f.Verifier.Verify();
         Assert.False(report.Ok);
         Assert.Contains(report.Diffs, d => d.Table == "ledger");
-        // 校验器已从事件流重建真值 → 再次验真通过
+        // 1.8.0 验真只读：篡改持续可检；修复须操作员显式 Repair（单事务原子重放）
+        await _f.Verifier.Repair();
         var report2 = await _f.Verifier.Verify();
         Assert.True(report2.Ok, string.Join(";", report2.ChainErrors));
         Assert.Equal(600000m, await _f.ScalarD("SELECT COALESCE(SUM(debit-credit),0) FROM proj.ledger WHERE account='Bank'"));

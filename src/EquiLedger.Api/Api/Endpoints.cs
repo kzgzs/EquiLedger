@@ -870,9 +870,23 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null || c.Role != "Operator") return Deny("设备密钥仅操作员可领取（配置桥接器用）");
             await using var conn = db.App();
-            var s = await conn.Scalar("SELECT secret FROM proj.devices WHERE device_id=@d", ("d", deviceId));
-            if (s is null or DBNull) return Deny("设备不存在");
-            return Results.Json(new { deviceId, secret = Pg.S(s) });
+            var r = (await conn.Rows("SELECT secret,claimed_at FROM proj.device_secrets WHERE device_id=@d", ("d", deviceId))).FirstOrDefault();
+            if (r is null) return Deny("设备不存在");
+            if (r["claimed_at"] is not null and not DBNull) return Deny("密钥已领取；如需重新配置桥接器请走轮换（旧密钥即刻作废）");
+            await conn.Exec("UPDATE proj.device_secrets SET claimed_at=now() WHERE device_id=@d", ("d", deviceId));
+            return Results.Json(new { deviceId, secret = Pg.S(r["secret"]) });
+        });
+        // 1.8.0 设备密钥轮换：CSPRNG 新密钥、旧密钥即刻作废、领取态重置（可再一次性领取）
+        app.MapPost("/api/device-secret/rotate", async (HttpRequest req, string deviceId) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("设备密钥轮换仅操作员");
+            await using var conn = db.App();
+            var n = await conn.ExecCount("UPDATE proj.device_secrets SET secret=@s, claimed_at=NULL, rotated_at=now() WHERE device_id=@d",
+                ("s", Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()), ("d", deviceId));
+            if (n == 0) return Deny("设备不存在");
+            var s = await conn.Scalar("SELECT secret FROM proj.device_secrets WHERE device_id=@d", ("d", deviceId));
+            return Results.Json(new { ok = true, deviceId, secret = Pg.S(s) });
         });
         app.MapGet("/api/scan-packets", async (HttpRequest req) =>
         {
@@ -1210,6 +1224,17 @@ public static class Endpoints
                 await store.Append(new EventStore.Draft("SecurityAlert", c.UserId, null, new JsonArray(),
                     new JsonObject { ["kind"] = "VerifyFailed", ["detail"] = new JsonObject { ["chainErrors"] = new JsonArray(report.ChainErrors.Select(x => (JsonNode)x).ToArray()), ["diffs"] = new JsonArray(report.Diffs.Select(d => (JsonNode)new JsonObject { ["table"] = d.Table, ["missing"] = d.Missing, ["extra"] = d.Extra }).ToArray()) } }));
             return Results.Json(report);
+        });
+        // 1.8.0 显式修复：操作员确认 confirm=true 后单事务原子重放重建正式投影；日常验真只读不改数据
+        app.MapPost("/api/verify/repair", async (HttpRequest req, bool confirm) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("重放修复仅操作员");
+            if (!confirm) return Deny("须 confirm=true（修复将按事件流重建正式投影）");
+            var ok = await verifier.Repair();
+            await store.Append(new EventStore.Draft("SecurityAlert", c.UserId, null, new JsonArray(),
+                new JsonObject { ["kind"] = "VerifyRepaired", ["detail"] = new JsonObject { ["ok"] = ok } }));
+            return Results.Json(new { ok });
         });
 
         app.MapGet("/api/evidence-package", async (HttpRequest req) =>

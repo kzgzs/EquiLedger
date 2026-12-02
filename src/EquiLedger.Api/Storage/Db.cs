@@ -29,6 +29,7 @@ public class Db
         var sql = await File.ReadAllTextAsync(_initSqlPath);
         await using var c = Owner();
         await using var cmd = new NpgsqlCommand(sql, c);
+        cmd.CommandTimeout = 120;
         await cmd.ExecuteNonQueryAsync();
     }
 }
@@ -52,6 +53,12 @@ public static class Pg
         await cmd.ExecuteNonQueryAsync();
     }
     public static Task Exec(this NpgsqlConnection c, string sql, params (string, object?)[] ps) => c.ExecTx(sql, null, ps);
+    public static async Task<int> ExecCountTx(this NpgsqlConnection c, string sql, NpgsqlTransaction? tx, params (string, object?)[] ps)
+    {
+        await using var cmd = c.Cmd(sql, tx, ps);
+        return await cmd.ExecuteNonQueryAsync();
+    }
+    public static Task<int> ExecCount(this NpgsqlConnection c, string sql, params (string, object?)[] ps) => c.ExecCountTx(sql, null, ps);
 
     public static async Task<object?> ScalarTx(this NpgsqlConnection c, string sql, NpgsqlTransaction? tx, params (string, object?)[] ps)
     {

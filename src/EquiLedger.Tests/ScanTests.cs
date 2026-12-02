@@ -34,7 +34,7 @@ public class ScanTests : IAsyncLifetime
     {
         await _f.Submit("ScanPacketCreated", "op", null, new JsonObject { ["packetId"] = id, ["kind"] = kind, ["refId"] = refId, ["payload"] = payload }, Fixture.Ev("贴码依据"));
         var row = (await _f.Rows($"SELECT barcode FROM proj.scan_packets WHERE packet_id='{id}'"))[0];
-        var secret = (await _f.Rows("SELECT secret FROM proj.devices WHERE device_id='D1'"))[0]["secret"]!.ToString()!;
+        var secret = (await _f.Rows("SELECT secret FROM proj.device_secrets WHERE device_id='D1'"))[0]["secret"]!.ToString()!;
         return (row["barcode"]!.ToString()!, secret);
     }
 

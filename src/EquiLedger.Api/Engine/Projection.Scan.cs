@@ -1,7 +1,9 @@
 // 玄铁栈道 EquiLedger · 企业智能计算治理系统
 // 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
 // 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using EquiLedger.Governance;
 using EquiLedger.Storage;
 
 namespace EquiLedger.Engine;
@@ -33,10 +35,11 @@ public static partial class Projection
 
     private static async Task DeviceRegistered(ApplyCtx c)
     {
-        // 密钥服务端生成（不入事件 payload），操作员凭 /api/device-secret 一次性领取配置桥接器
-        var secret = EquiLedger.Core.HashChain.Sha256($"{c.Ps("deviceId")}|{c.Eid}|device-secret")[..32];
-        await c.Exec("INSERT INTO proj.devices(device_id,name,adapter,department,secret,enabled,source_event_id) VALUES(@d,@n,@a,@dep,@s,TRUE,@e)",
-            ("d", c.Ps("deviceId")), ("n", c.Ps("name")), ("a", c.Ps("adapter")), ("dep", c.Ps("department")), ("s", secret), ("e", c.Evt.EventId));
+        // 1.8.0 密钥 CSPRNG 生成、存运营态表（不入事件 payload、不参与重放比对）；操作员凭 /api/device-secret 一次性领取，可轮换
+        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        await c.Exec("INSERT INTO proj.devices(device_id,name,adapter,department,secret,enabled,source_event_id) VALUES(@d,@n,@a,@dep,'',TRUE,@e)",
+            ("d", c.Ps("deviceId")), ("n", c.Ps("name")), ("a", c.Ps("adapter")), ("dep", c.Ps("department")), ("e", c.Evt.EventId));
+        await c.Exec("INSERT INTO proj.device_secrets(device_id,secret,created_at) VALUES(@d,@s,now())", ("d", c.Ps("deviceId")), ("s", secret));
         c.Impact($"采集设备注册 {c.Ps("deviceId")}（适配器 {c.Ps("adapter")}·{c.Ps("department")}）：HMAC 身份认证，未注册设备上传一律拒绝");
     }
 
@@ -51,7 +54,9 @@ public static partial class Projection
     {
         var id = c.Ps("packetId");
         var pk = (await c.Rows("SELECT kind,payload FROM proj.scan_packets WHERE packet_id=@p", ("p", id)))[0];
-        await c.Exec("UPDATE proj.scan_packets SET status='Consumed' WHERE packet_id=@p", ("p", id));
+        // 1.8.0 DB 原子消费：与事件写入同事务，状态转换影响行数=0 即重复/隔离，并发双扫必有一败
+        if (await c.Conn.ExecCountTx("UPDATE proj.scan_packets SET status='Consumed' WHERE packet_id=@p AND status='Ready'", c.Tx, ("p", id)) == 0)
+            throw new GuardException("DuplicateScan", "业务包已消费/隔离，重复扫描拒绝");
         if (Pg.S(pk["kind"]) == "ProductionPack")
         {
             var pl = Pg.J(pk["payload"]);
@@ -66,7 +71,8 @@ public static partial class Projection
     {
         var id = c.Ps("packetId");
         var pk = (await c.Rows("SELECT kind,payload FROM proj.scan_packets WHERE packet_id=@p", ("p", id)))[0];
-        await c.Exec("UPDATE proj.scan_packets SET status='Quarantined' WHERE packet_id=@p", ("p", id));
+        if (await c.Conn.ExecCountTx("UPDATE proj.scan_packets SET status='Quarantined' WHERE packet_id=@p AND status='Ready'", c.Tx, ("p", id)) == 0)
+            throw new GuardException("BadStatus", "仅待消费业务包可隔离");
         await c.ExecJ("INSERT INTO proj.scan_reviews(review_id,packet_id,kind,payload,reason,status,source_event_id) VALUES(@r,@p,@k,@pl,@reason,'Open',@e)",
             new[] { ("pl", Pg.J(pk["payload"])) },
             ("r", $"RV-{c.Eid}"), ("p", id), ("k", Pg.S(pk["kind"])), ("reason", c.Ps("reason")), ("e", c.Evt.EventId));
@@ -82,7 +88,8 @@ public static partial class Projection
         if (ok)
         {
             var pid = Pg.S(rv["packet_id"]);
-            await c.Exec("UPDATE proj.scan_packets SET status='Consumed' WHERE packet_id=@p", ("p", pid));
+            if (await c.Conn.ExecCountTx("UPDATE proj.scan_packets SET status='Consumed' WHERE packet_id=@p AND status='Quarantined'", c.Tx, ("p", pid)) == 0)
+                throw new GuardException("BadStatus", "仅隔离中业务包可放行入账");
             var pk = (await c.Rows("SELECT kind,payload FROM proj.scan_packets WHERE packet_id=@p", ("p", pid)))[0];
             if (Pg.S(pk["kind"]) == "ProductionPack")
             {
