@@ -56,6 +56,7 @@ public static class Endpoints
                 await using var conn = db.App();
                 await Guard.Validate(conn, draft, new Caller("founder", "Founder", null, true, false));
                 var e = await store.Append(draft);
+                SetupState.Founded = true; // 设立后向导代码不再下发（/wizard.js 404）
                 return Results.Json(new { ok = true, eventId = e.EventId, hash = e.Hash });
             }
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
@@ -186,13 +187,16 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null) return Deny("未登录");
             await using var conn = db.App();
-            var r = (await conn.Rows("SELECT user_id,display_name,role,party_id,real_name,id_number,op_hash,status FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)))[0];
+            var r = (await conn.Rows("SELECT user_id,display_name,role,party_id,real_name,id_number,op_hash,status,bank_account,social_account,wechat,alipay,dingtalk,email FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)))[0];
             var id = Pg.S(r["id_number"]);
             return Results.Json(new
             {
                 userId = r["user_id"], displayName = r["display_name"], role = r["role"], partyId = r["party_id"] is DBNull ? null : r["party_id"],
                 realName = r["real_name"], idMasked = id.Length >= 10 ? id[..6] + "********" + id[^4..] : id,
-                hasOp = r["op_hash"] is not DBNull, status = r["status"]
+                hasOp = r["op_hash"] is not DBNull, status = r["status"],
+                bankAccount = r["bank_account"] is DBNull ? "" : r["bank_account"], socialAccount = r["social_account"] is DBNull ? "" : r["social_account"],
+                wechat = r["wechat"] is DBNull ? "" : r["wechat"], alipay = r["alipay"] is DBNull ? "" : r["alipay"],
+                dingtalk = r["dingtalk"] is DBNull ? "" : r["dingtalk"], email = r["email"] is DBNull ? "" : r["email"]
             });
         });
 
@@ -228,6 +232,210 @@ public static class Endpoints
             await Guard.Validate(c2, draft, c);
             await store.Append(draft);
             return Results.Json(new { ok = true });
+        });
+
+        // ---------- 个人资料自维护：联系方式直改；实名/身份证/银行/社保须操作密码二次核验（本人-only） ----------
+        app.MapPost("/api/my-profile", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var idPayload = new JsonObject { ["userId"] = c.UserId }; var hasId = false;
+            foreach (var k in new[] { "realName", "idNumber", "bankAccount", "socialAccount" })
+                if (body[k] != null) { idPayload[k] = body[k]!.GetValue<string>(); hasId = true; }
+            var ctPayload = new JsonObject { ["userId"] = c.UserId }; var hasCt = false;
+            foreach (var k in new[] { "wechat", "alipay", "dingtalk", "email" })
+                if (body[k] != null) { ctPayload[k] = body[k]!.GetValue<string>(); hasCt = true; }
+            if (!hasId && !hasCt) return Deny("没有需要修改的字段");
+            try
+            {
+                if (hasId)
+                {
+                    var opHash = await conn.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+                    if (opHash == null) return Deny("修改实名/银行/社保资料需先在「个人账号」设置操作密码");
+                    if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：资料修改二次核验未通过");
+                    idPayload["opVerified"] = true;
+                    var d1 = new EventStore.Draft("ProfileIdentityUpdated", c.UserId, null, new JsonArray(), idPayload);
+                    await using var g1 = db.App(); await Guard.Validate(g1, d1, c); await store.Append(d1);
+                }
+                if (hasCt)
+                {
+                    var d2 = new EventStore.Draft("ProfileContactUpdated", c.UserId, null, new JsonArray(), ctPayload);
+                    await using var g2 = db.App(); await Guard.Validate(g2, d2, c); await store.Append(d2);
+                }
+                return Results.Json(new { ok = true });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+
+        // ---------- 操作员交接：发起→接任者确认→生效时点切换；不清库/不删原账号/不继承密码/不共用账号 ----------
+        app.MapPost("/api/handover", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅现任操作员可发起交接");
+            await using var oc = db.App();
+            var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+            if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+            if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：交接发起二次认证未通过");
+            var payload = (JsonObject?)body["payload"] ?? new JsonObject();
+            payload["opVerified"] = true;
+            var draft = new EventStore.Draft("HandoverStarted", c.UserId, body["resolutionNo"]?.GetValue<string>(), body["evidence"] ?? new JsonArray(), payload);
+            try
+            {
+                await using var conn = db.App(); await Guard.Validate(conn, draft, c);
+                var e = await store.Append(draft);
+                return Results.Json(new { ok = true, handoverId = "HO" + e.EventId.ToString("N")[..10], hash = e.Hash });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/handover-accept", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var draft = new EventStore.Draft("HandoverAccepted", c.UserId, null, new JsonArray(), new JsonObject { ["handoverId"] = body["handoverId"]?.GetValue<string>() ?? "" });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/handover-complete", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var oc = db.App();
+            var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+            if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+            if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：交接完成二次认证未通过");
+            var draft = new EventStore.Draft("HandoverCompleted", c.UserId, null, new JsonArray(), new JsonObject { ["handoverId"] = body["handoverId"]?.GetValue<string>() ?? "", ["opVerified"] = true });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true, relogin = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/handover-cancel", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var draft = new EventStore.Draft("HandoverCancelled", c.UserId, null, new JsonArray(), new JsonObject { ["handoverId"] = body["handoverId"]?.GetValue<string>() ?? "" });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/handovers", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = c.Role == "Operator"
+                ? await conn.Rows("SELECT * FROM proj.handovers ORDER BY created_at DESC LIMIT 50")
+                : await conn.Rows("SELECT * FROM proj.handovers WHERE to_user=@u ORDER BY created_at DESC LIMIT 20", ("u", c.UserId));
+            return Results.Json(JRows(rows));
+        });
+
+        // ---------- 紧急接管：公开申请(登记紧急联系人核验)→冻结操作员→法律材料核验→继任者独立账号；不等于数据重置 ----------
+        app.MapPost("/api/emergency/request", async (JsonObject body) =>
+        {
+            var payload = new JsonObject
+            {
+                ["contactName"] = body["contactName"]?.GetValue<string>() ?? "",
+                ["contactPhone"] = body["contactPhone"]?.GetValue<string>() ?? "",
+                ["applicantName"] = body["applicantName"]?.GetValue<string>() ?? "",
+                ["relation"] = body["relation"]?.GetValue<string>() ?? "",
+                ["reason"] = body["reason"]?.GetValue<string>() ?? "",
+                ["successor"] = body["successor"] ?? new JsonObject()
+            };
+            var draft = new EventStore.Draft("EmergencyRequested", "system", null, body["proof"] ?? new JsonArray(), payload);
+            try
+            {
+                await using var conn = db.App();
+                await Guard.Validate(conn, draft, new Caller("system", "System", null, true, false));
+                var e = await store.Append(draft);
+                var cid = "EM" + e.EventId.ToString("N")[..10];
+                var gov = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE"));
+                var tk = await conn.Scalar("SELECT review_token FROM proj.emergency_cases WHERE case_id=@c", ("c", cid));
+                return Results.Json(new { ok = true, caseId = cid, reviewToken = gov == 0 ? tk : null, reviewByGovernance = gov > 0 });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/emergency/review", async (HttpRequest req, JsonObject body) =>
+        {
+            var tokenPath = body["reviewToken"] != null;
+            Caller c;
+            if (tokenPath) c = new Caller("system", "System", null, true, false);
+            else
+            {
+                var ac = await Auth(req, db);
+                if (ac is null) return Deny("未登录");
+                c = ac;
+            }
+            var legal = body["legalRefs"] ?? new JsonArray();
+            var payload = new JsonObject
+            {
+                ["caseId"] = body["caseId"]?.GetValue<string>() ?? "",
+                ["approve"] = body["approve"]?.GetValue<bool>() ?? false,
+                ["legalRefs"] = legal,
+                ["note"] = body["note"]?.GetValue<string>() ?? ""
+            };
+            if (tokenPath) payload["reviewToken"] = body["reviewToken"]!.GetValue<string>();
+            var draft = new EventStore.Draft("EmergencyReviewed", c.UserId, null, legal, payload);
+            try
+            {
+                await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft);
+                string? inviteLink = null;
+                if (payload["approve"]!.GetValue<bool>())
+                {
+                    var su = await conn.Scalar("SELECT successor_user_id FROM proj.emergency_cases WHERE case_id=@c", ("c", payload["caseId"]!.GetValue<string>()));
+                    if (su is string sun)
+                    {
+                        var tk = await conn.Scalar("SELECT token FROM proj.invites WHERE user_id=@u AND kind='activate' AND used=FALSE ORDER BY expires_at DESC LIMIT 1", ("u", sun));
+                        if (tk is string tks) inviteLink = "/#invite=" + tks;
+                    }
+                }
+                return Results.Json(new { ok = true, inviteLink });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/emergency/complete", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var oc = db.App();
+            var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+            if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+            if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：接管完成二次认证未通过");
+            var draft = new EventStore.Draft("EmergencyCompleted", c.UserId, null, new JsonArray(), new JsonObject { ["caseId"] = body["caseId"]?.GetValue<string>() ?? "", ["opVerified"] = true });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true, relogin = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/emergency/cases", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role is not ("Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor")) return Deny("仅治理身份可查看紧急接管案件");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT case_id,contact_name,applicant_name,relation,reason,status,successor_user_id,created_at FROM proj.emergency_cases ORDER BY created_at DESC LIMIT 50")));
+        });
+        app.MapGet("/api/emergency/status", async (string caseId, string phone) =>
+        {
+            await using var conn = db.App();
+            var ec = Pg.J(await conn.Scalar("SELECT emergency_contact FROM proj.company WHERE id=1"));
+            if (ec["phone"]?.GetValue<string>() != phone) return Deny("联系方式与登记紧急联系人不符");
+            var rows = await conn.Rows("SELECT case_id,status,successor_user_id,created_at FROM proj.emergency_cases WHERE case_id=@c", ("c", caseId));
+            return rows.Count == 0 ? Results.Json(new { error = "案件不存在" }, statusCode: 404) : Results.Json(JRow(rows[0]));
+        });
+        app.MapPost("/api/emergency-contact", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可变更紧急联系人登记");
+            await using var oc = db.App();
+            var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+            if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+            if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误");
+            var draft = new EventStore.Draft("EmergencyContactUpdated", c.UserId, null, body["evidence"] ?? new JsonArray(),
+                new JsonObject { ["contact"] = body["contact"] ?? new JsonObject(), ["opVerified"] = true });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/emergency-contact", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可查看紧急联系人登记");
+            await using var conn = db.App();
+            return Results.Json(Pg.J(await conn.Scalar("SELECT emergency_contact FROM proj.company WHERE id=1")));
         });
 
         // ---------- 通用事件提交（治理守卫 → 事件入链 → 自动联动） ----------
@@ -1123,19 +1331,15 @@ public static class Endpoints
             return Results.Json(new { founded = foundedAt != null, foundedAt, graceWindow = Maintenance.WithinGraceWindow(foundedAt) });
         });
 
-        // ---------- 一个月内清空重来（仅操作员；窗口外永久关闭） ----------
-        app.MapPost("/api/reset", async (HttpRequest req) =>
+        // ---------- 冷静期不再提供清空：企业数据永久保留；密码重置/账号恢复/操作员更换/紧急接管均不触发清库 ----------
+        app.MapPost("/api/reset", (HttpRequest req) =>
         {
-            var c = await Auth(req, db);
-            if (c is null) return Deny("未登录");
-            if (c.Role != "Operator") return Deny("仅操作员可执行清空");
-            var foundedAt = await Maintenance.FoundedAt(db);
-            if (foundedAt is null) return Results.Json(new { error = "尚未设立，无需清空" }, statusCode: 400);
-            if (!Maintenance.WithinGraceWindow(foundedAt))
-                return Results.Json(new { error = "已超过设立后一个月的清空窗口，此后一切变更只能走决议事件", kind = "GraceWindowClosed" }, statusCode: 403);
-            var dir = Environment.GetEnvironmentVariable("EQUI_EVIDENCE_DIR") ?? "/data/evidence";
-            await store.WithLock(async () => { await Maintenance.ResetAll(db, dir); return 0; });
-            return Results.Json(new { ok = true, note = "已清空并重建地基，请重新走设立向导" });
+            // 任何调用（含未登录）一律拒绝清空：不存在清库代码路径
+            return Results.Json(new
+            {
+                error = "设立冷静期不提供清空重来：企业数据/决议/事件流/合同永久保留。资料更正走「个人账号」或更正决议；换操作员走「组织权限→操作员交接」；操作员失联/重病/去世走「紧急接管」。",
+                kind = "NoWipe"
+            }, statusCode: 400);
         });
     }
 }

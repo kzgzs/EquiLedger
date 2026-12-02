@@ -618,3 +618,27 @@ UPDATE proj.resolutions r SET comments = (
     SELECT COALESCE(jsonb_agg(jsonb_set(v, '{at}', to_jsonb(regexp_replace(v->>'at', '(\.\d{6})\d\+', '\10+')))), '[]'::jsonb)
     FROM jsonb_array_elements(r.comments) v)
 WHERE r.comments::text ~ '\.\d{7}\+';
+
+-- 1.5.0 个人账号全字段/操作员交接/紧急接管（幂等迁移；任何重置/恢复/交接均不清库）
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS bank_account TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS social_account TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS wechat TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS alipay TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS dingtalk TEXT;
+ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE proj.company ADD COLUMN IF NOT EXISTS emergency_contact JSONB NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS proj.handovers (
+    handover_id TEXT PRIMARY KEY, from_user TEXT NOT NULL, to_user TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'Pending', -- Pending/Accepted/Closed/Cancelled
+    effective_at TIMESTAMPTZ NOT NULL, resolution_no TEXT, note TEXT,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proj.emergency_cases (
+    case_id TEXT PRIMARY KEY, contact_name TEXT NOT NULL, applicant_name TEXT NOT NULL,
+    relation TEXT, reason TEXT, successor JSONB NOT NULL DEFAULT '{}', successor_user_id TEXT,
+    status TEXT NOT NULL DEFAULT 'Pending', -- Pending/Approved/Rejected/Closed
+    review_token TEXT NOT NULL, legal_refs JSONB NOT NULL DEFAULT '[]',
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE ON proj.handovers TO equi_app;
+GRANT SELECT, INSERT, UPDATE ON proj.emergency_cases TO equi_app;

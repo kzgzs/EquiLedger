@@ -41,6 +41,13 @@ builder.Services.AddHostedService<PayrollAutoService>();
 builder.Services.AddHostedService<LicenseService>();
 
 var app = builder.Build();
+// 设立后向导代码永久不下发：/wizard.js 404（杜绝闪现与开发者工具分析向导）
+SetupState.Founded = await Maintenance.FoundedAt(db) != null;
+app.Use(async (ctx, next) =>
+{
+    if (SetupState.Founded && ctx.Request.Path.Value == "/wizard.js") { ctx.Response.StatusCode = 404; return; }
+    await next();
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
 Endpoints.Map(app, db, store, verifier);

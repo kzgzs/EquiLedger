@@ -25,11 +25,8 @@
   <input id="loginPass" type="password" placeholder="密码">
   <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button class="ghost" onclick="loadCaptcha()">刷新</button></div>
   <button onclick="login()">登录</button>
-  <div id="setupEntry">
-    <p class="hint">首次使用请先完成公司设立向导（仅一次，章程条款全体确认后入链固化）。</p>
-    <button class="ghost" onclick="showSetup()">公司设立向导</button>
-  </div>
   <div id="authMsg" class="msg"></div>
+  <p class="hint"><button class="ghost" onclick="showEmergency()">紧急接管申请（操作员失联/重病/失能/去世）</button></p>
 </div>
 <div id="inviteView" class="panel narrow" style="display:none">
   <h2>账号激活 / 凭据重置（本人操作）</h2>

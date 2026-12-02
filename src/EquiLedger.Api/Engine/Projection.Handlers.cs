@@ -62,8 +62,8 @@ public static partial class Projection
     private static async Task CompanyFounded(ApplyCtx c)
     {
         var co = (JsonObject)c.P["company"]!;
-        await c.ExecJ("INSERT INTO proj.company(id,name,company_type,registered_capital,industry_tags,source_event_id) VALUES(1,@n,@t,@rc,@it,@e) ON CONFLICT DO NOTHING",
-            new[] { ("it", co["industryTags"] ?? new JsonArray()) },
+        await c.ExecJ("INSERT INTO proj.company(id,name,company_type,registered_capital,industry_tags,emergency_contact,source_event_id) VALUES(1,@n,@t,@rc,@it,@ec,@e) ON CONFLICT DO NOTHING",
+            new[] { ("it", co["industryTags"] ?? new JsonArray()), ("ec", co["emergencyContact"] ?? new JsonObject()) },
             ("n", co["name"]!.GetValue<string>()), ("t", co["type"]!.GetValue<string>()),
             ("rc", co["registeredCapital"]!.GetValue<decimal>()), ("e", c.Evt.EventId));
 
@@ -965,6 +965,140 @@ public static partial class Projection
         comments.Add(new JsonObject { ["by"] = c.Evt.ActorId, ["role"] = c.Ps("role"), ["text"] = c.Ps("comment"), ["at"] = AtO(c.Evt.OccurredAt) });
         await c.ExecJ("UPDATE proj.resolutions SET comments=@c WHERE resolution_no=@n", new[] { ("c", (JsonNode?)comments) }, ("n", no));
         c.Impact($"质询/意见留痕：{c.Evt.ActorId} 对议案 {no} 提出意见（列席质询不表决）");
+    }
+
+    // ---------- 1.5.0 个人账号资料自维护 / 操作员交接 / 紧急接管（历史归属不变、企业数据完整保留） ----------
+    private static async Task ProfileContactUpdated(ApplyCtx c)
+    {
+        var sets = new List<string>(); var pars = new List<(string, object?)> { ("u", c.Ps("userId")) };
+        foreach (var (k, col) in new[] { ("wechat", "wechat"), ("alipay", "alipay"), ("dingtalk", "dingtalk"), ("email", "email") })
+            if (c.P[k] != null) { sets.Add($"{col}=@{k}"); pars.Add((k, c.Ps(k))); }
+        if (sets.Count > 0) await c.Exec($"UPDATE proj.accounts SET {string.Join(",", sets)} WHERE user_id=@u", pars.ToArray());
+        c.Impact($"个人联系方式自维护：{c.Ps("userId")} 更新 {string.Join("/", sets.Select(s => s.Split('=')[0]))}（本人操作，留痕）");
+    }
+
+    private static async Task ProfileIdentityUpdated(ApplyCtx c)
+    {
+        var sets = new List<string>(); var pars = new List<(string, object?)> { ("u", c.Ps("userId")) };
+        foreach (var (k, col) in new[] { ("realName", "real_name"), ("idNumber", "id_number"), ("bankAccount", "bank_account"), ("socialAccount", "social_account") })
+            if (c.P[k] != null) { sets.Add($"{col}=@{k}"); pars.Add((k, c.Ps(k))); }
+        if (sets.Count > 0) await c.Exec($"UPDATE proj.accounts SET {string.Join(",", sets)} WHERE user_id=@u", pars.ToArray());
+        c.Impact($"个人实名/账户资料核验后更新：{c.Ps("userId")}（操作密码二次认证+全程留痕；身份证号界面脱敏）");
+    }
+
+    private static async Task HandoverStarted(ApplyCtx c)
+    {
+        var hid = "HO" + c.Evt.EventId.ToString("N")[..10];
+        var to = c.Ps("toUserId");
+        if (to == "")
+        {
+            var su = (JsonObject)c.P["successor"]!;
+            to = su["username"]!.GetValue<string>();
+            var (pub, priv) = Crypto.GenerateKeyPair();
+            await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
+                VALUES(@u,@un,@dn,'Employee',NULL,'PENDING','Pending',@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
+                ("u", to), ("un", to), ("dn", su["realName"]!.GetValue<string>()), ("pub", pub), ("priv", priv),
+                ("rn", su["realName"]!.GetValue<string>()), ("id", su["idNumber"]!.GetValue<string>()), ("e", c.Evt.EventId));
+            await MakeInvite(c, to, "activate", 7);
+        }
+        await c.Exec(@"INSERT INTO proj.handovers(handover_id,from_user,to_user,status,effective_at,resolution_no,note,created_at,source_event_id)
+            VALUES(@h,@f,@t,'Pending',@ea,@r,@n,@at,@e) ON CONFLICT (handover_id) DO NOTHING",
+            ("h", hid), ("f", c.Evt.ActorId), ("t", to), ("ea", Convert.ToDateTime(c.Ps("effectiveAt")).ToUniversalTime()),
+            ("r", (object?)c.Evt.ResolutionNo ?? DBNull.Value), ("n", c.Ps("note")), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+        await c.Todo("Handover", $"操作员交接：{c.Evt.ActorId} → {to}（生效时点 {c.Ps("effectiveAt")}）", new JsonObject { ["handoverId"] = hid }, idSuffix: hid);
+        c.Impact($"操作员交接发起：{c.Evt.ActorId} → {to}；接任者须本人确认授权并于生效时点完成切换；原账号与全部历史数据保留");
+    }
+
+    private static async Task HandoverAccepted(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.handovers SET status='Accepted' WHERE handover_id=@h AND status='Pending'", ("h", c.Ps("handoverId")));
+        c.Impact($"交接接任确认：{c.Evt.ActorId} 确认接任授权（交接单 {c.Ps("handoverId")}）");
+    }
+
+    private static async Task HandoverCancelled(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.handovers SET status='Cancelled' WHERE handover_id=@h AND status IN ('Pending','Accepted')", ("h", c.Ps("handoverId")));
+        c.Impact($"交接撤销：{c.Ps("handoverId")}（原操作员权限不变）");
+    }
+
+    private static async Task HandoverCompleted(ApplyCtx c)
+    {
+        var ho = (await c.Rows("SELECT * FROM proj.handovers WHERE handover_id=@h", ("h", c.Ps("handoverId"))))[0];
+        var old = Pg.S(ho["from_user"]); var nu = Pg.S(ho["to_user"]);
+        await c.Exec("UPDATE proj.accounts SET role='FormerOperator' WHERE user_id=@u", ("u", old));
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id=@old OR user_id=@nu", ("old", old), ("nu", nu));
+        await c.Exec("UPDATE proj.accounts SET role='Operator' WHERE user_id=@u", ("u", nu));
+        await c.Exec("UPDATE proj.todos SET assignee=@nu WHERE assignee=@old AND status='Open'", ("nu", nu), ("old", old));
+        await c.Exec("UPDATE proj.handovers SET status='Closed' WHERE handover_id=@h", ("h", c.Ps("handoverId")));
+        var resNo = ho["resolution_no"] as string;
+        if (!string.IsNullOrEmpty(resNo)) await c.Exec("UPDATE proj.resolutions SET consumed=TRUE WHERE resolution_no=@r", ("r", resNo));
+        c.Impact($"操作员交接完成：{nu} 就任唯一授权操作员；{old} 转FormerOperator（历史操作仍归属本人）；原会话/设备凭据撤销、待办转交；企业数据完整保留");
+    }
+
+    private static async Task EmergencyRequested(ApplyCtx c)
+    {
+        var cid = "EM" + c.Evt.EventId.ToString("N")[..10];
+        var token = HashChain.Sha256(c.Eid + "|emergency-review")[..48];
+        await c.ExecJ(@"INSERT INTO proj.emergency_cases(case_id,contact_name,applicant_name,relation,reason,successor,status,review_token,created_at,source_event_id)
+            VALUES(@c,@cn,@an,@rel,@rs,@su,'Pending',@tk,@at,@e) ON CONFLICT (case_id) DO NOTHING",
+            new[] { ("su", c.P["successor"] ?? new JsonObject()) },
+            ("c", cid), ("cn", c.Ps("contactName")), ("an", c.Ps("applicantName")), ("rel", c.Ps("relation")), ("rs", c.Ps("reason")),
+            ("tk", token), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+        await c.Exec("UPDATE proj.accounts SET frozen=TRUE WHERE role='Operator'");
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id IN (SELECT user_id FROM proj.accounts WHERE role='Operator')");
+        await c.Todo("Emergency", $"紧急接管申请 {cid}：暂停操作员高风险权限，待法律身份与授权核验", new JsonObject { ["caseId"] = cid }, idSuffix: cid);
+        c.Impact($"紧急接管申请 {cid}：现任操作员高风险权限与会话已暂停；紧急联系人不自动取得操作员身份或数据查看权；核验须法律身份+实际授权材料");
+    }
+
+    private static async Task EmergencyReviewed(ApplyCtx c)
+    {
+        var cid = c.Ps("caseId");
+        var approve = c.Pb("approve");
+        if (approve)
+        {
+            var cs = (await c.Rows("SELECT successor FROM proj.emergency_cases WHERE case_id=@c", ("c", cid)))[0];
+            var su = (JsonObject)Pg.J(cs["successor"]);
+            var un = su["username"]!.GetValue<string>();
+            var (pub, priv) = Crypto.GenerateKeyPair();
+            await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
+                VALUES(@u,@un,@dn,'Employee',NULL,'PENDING','Pending',@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
+                ("u", un), ("un", un), ("dn", su["realName"]!.GetValue<string>()), ("pub", pub), ("priv", priv),
+                ("rn", su["realName"]!.GetValue<string>()), ("id", su["idNumber"]!.GetValue<string>()), ("e", c.Evt.EventId));
+            await MakeInvite(c, un, "activate", 7);
+            await c.ExecJ("UPDATE proj.emergency_cases SET status='Approved', legal_refs=@lr, successor_user_id=@su WHERE case_id=@c",
+                new[] { ("lr", c.P["legalRefs"] ?? new JsonArray()) }, ("su", un), ("c", cid));
+            c.Impact($"紧急接管核验批准 {cid}：继任者 {un} 独立账号待本人激活自设凭据；法律核验材料入链（软件仅记录核验，继承/授权法律责任由企业有权主体承担）");
+        }
+        else
+        {
+            await c.Exec("UPDATE proj.emergency_cases SET status='Rejected' WHERE case_id=@c", ("c", cid));
+            await c.Exec("UPDATE proj.accounts SET frozen=FALSE WHERE role='Operator'");
+            c.Impact($"紧急接管申请 {cid} 核验未通过：操作员冻结解除；申请与核验意见永久留痕");
+        }
+    }
+
+    private static async Task EmergencyCompleted(ApplyCtx c)
+    {
+        var cs = (await c.Rows("SELECT * FROM proj.emergency_cases WHERE case_id=@c", ("c", c.Ps("caseId"))))[0];
+        var nu = Pg.S(cs["successor_user_id"]);
+        var olds = await c.Rows("SELECT user_id FROM proj.accounts WHERE role='Operator'");
+        foreach (var o in olds)
+        {
+            var ou = Pg.S(o["user_id"]);
+            await c.Exec("UPDATE proj.accounts SET role='FormerOperator' WHERE user_id=@u", ("u", ou));
+            await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", ou));
+            await c.Exec("UPDATE proj.todos SET assignee=@nu WHERE assignee=@old AND status='Open'", ("nu", nu), ("old", ou));
+        }
+        await c.Exec("UPDATE proj.accounts SET role='Operator', frozen=FALSE WHERE user_id=@u", ("u", nu));
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", nu));
+        await c.Exec("UPDATE proj.emergency_cases SET status='Closed' WHERE case_id=@c", ("c", c.Ps("caseId")));
+        c.Impact($"紧急接管完成 {c.Ps("caseId")}：{nu} 就任唯一授权操作员；原操作员历史永久保留不覆盖；企业数据/决议/事件流/合同完整保留");
+    }
+
+    private static async Task EmergencyContactUpdated(ApplyCtx c)
+    {
+        await c.ExecJ("UPDATE proj.company SET emergency_contact=@ec WHERE id=1", new[] { ("ec", c.P["contact"] ?? new JsonObject()) });
+        c.Impact("紧急联系人登记变更（操作员二次认证+留痕；联系人不自动取得任何系统权限）");
     }
 
     private static async Task LegalEntryAdded(ApplyCtx c)

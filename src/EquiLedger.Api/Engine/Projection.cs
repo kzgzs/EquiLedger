@@ -177,6 +177,16 @@ public static partial class Projection
             case "CompanyFounded": await CompanyFounded(c); break;
             case "AccountStatusChanged": await AccountStatusChanged(c); break;
             case "OperatorHandover": await OperatorHandover(c); break;
+            case "ProfileContactUpdated": await ProfileContactUpdated(c); break;
+            case "ProfileIdentityUpdated": await ProfileIdentityUpdated(c); break;
+            case "HandoverStarted": await HandoverStarted(c); break;
+            case "HandoverAccepted": await HandoverAccepted(c); break;
+            case "HandoverCancelled": await HandoverCancelled(c); break;
+            case "HandoverCompleted": await HandoverCompleted(c); break;
+            case "EmergencyRequested": await EmergencyRequested(c); break;
+            case "EmergencyReviewed": await EmergencyReviewed(c); break;
+            case "EmergencyCompleted": await EmergencyCompleted(c); break;
+            case "EmergencyContactUpdated": await EmergencyContactUpdated(c); break;
             case "RelationDeclared": await RelationDeclared(c); break;
             case "ResolutionProposed": await ResolutionProposed(c); break;
             case "ResolutionVoted": await ResolutionVoted(c); break;

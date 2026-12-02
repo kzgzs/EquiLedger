@@ -98,18 +98,22 @@ public class MiscTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reset_WithinWindow_RebuildsCleanSlate()
+    public async Task GraceWindow_NoWipe_DataPreserved()
     {
         await _f.Found();
         var foundedAt = await EquiLedger.Storage.Maintenance.FoundedAt(_f.Db);
         Assert.True(EquiLedger.Storage.Maintenance.WithinGraceWindow(foundedAt));
-        await EquiLedger.Storage.Maintenance.ResetAll(_f.Db, Path.Combine(Path.GetTempPath(), "equi-reset-test-" + Guid.NewGuid().ToString("N")));
-        Assert.Equal(0m, await _f.ScalarD("SELECT COUNT(*) FROM proj.company"));
-        Assert.Equal(0m, await _f.ScalarD("SELECT COUNT(*) FROM events.event_log"));
-        await _f.Found(); // 清空后可重新设立
+        // 冷静期/密码重置/账号恢复/操作员更换/紧急接管一律不清库：企业数据与事件链永久保留
         Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.company"));
-        var report = await _f.Verifier.Verify();
-        Assert.True(report.Ok);
+        Assert.True(await _f.ScalarD("SELECT COUNT(*) FROM events.event_log") >= 1);
+        var ex = await _f.SubmitFails("CompanyFounded", "founder", null, new JsonObject
+        {
+            ["company"] = new JsonObject { ["name"] = "重复设立", ["type"] = "有限责任公司", ["registeredCapital"] = 1, ["industryTags"] = new JsonArray() },
+            ["accounts"] = new JsonArray()
+        });
+        Assert.Equal("DuplicateSetup", ex.Kind);
+        Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.company"));
+        Assert.True((await _f.Verifier.Verify()).Ok);
     }
 
     [Fact]

@@ -78,7 +78,9 @@ public class Fixture : IAsyncLifetime
 
     public async Task<EventRow> Submit(string type, string actor, string? resolutionNo, JsonObject payload, JsonArray? evidence = null, bool opVerified = true)
     {
-        var caller = actor == "founder" ? new Caller("founder", "Founder", null, true, false) : await GetCaller(actor);
+        var caller = actor == "founder" ? new Caller("founder", "Founder", null, true, false)
+            : actor == "system" ? new Caller("system", "System", null, true, false)
+            : await GetCaller(actor);
         // 规范化：与 HTTP JSON 入口一致（JsonElement 底层），保证数值读取行为统一
         payload = (JsonObject)JsonNode.Parse(payload.ToJsonString())!;
         if (opVerified && Guard.CriticalOps.Contains(type)) payload["opVerified"] = true; // 模拟 HTTP 层操作密码核验通过
@@ -129,6 +131,29 @@ public class Fixture : IAsyncLifetime
             ["whitelist"] = new JsonArray(new JsonObject { ["accountNo"] = "6222000011112222", ["holder"] = "供应商A" })
         }, Ev("章程+股东协议全文"));
         // 非操作员成员经一次性邀请链接本人激活（模拟本人自设密码/操作密码）
+        await ActivatePending();
+    }
+
+    /// <summary>独资类主体设立：默认仅操作员+监事（老板兼唯一股东），可登记紧急联系人。</summary>
+    public async Task FoundSolo(string companyType = "一人有限责任公司", JsonObject? emergencyContact = null, bool withSupervisor = true)
+    {
+        var accs = new JsonArray(
+            new JsonObject { ["username"] = "op", ["displayName"] = "老板", ["role"] = "Operator", ["partyId"] = "op", ["password"] = "Op#12345", ["opSecret"] = "OP#12345", ["subscribed"] = 100000, ["realName"] = "操建国", ["idNumber"] = "110101198001011234" });
+        if (withSupervisor) accs.Add(new JsonObject { ["username"] = "sup", ["displayName"] = "监事", ["role"] = "Supervisor", ["password"] = "S#12345", ["realName"] = "监督明", ["idNumber"] = "110101197501014567" });
+        await Submit("CompanyFounded", "founder", null, new JsonObject
+        {
+            ["company"] = new JsonObject { ["name"] = "测试独资主体", ["type"] = companyType, ["registeredCapital"] = 100000, ["industryTags"] = new JsonArray("软件"), ["emergencyContact"] = emergencyContact ?? new JsonObject() },
+            ["accounts"] = accs,
+            ["charterRules"] = new JsonArray(
+                new JsonObject { ["kind"] = "Charter.Voting", ["params"] = new JsonObject { ["basis"] = "Subscribed", ["threshold"] = 0.5 } },
+                new JsonObject { ["kind"] = "RoutineAuth", ["params"] = new JsonObject { ["singleLimit"] = 5000, ["monthlyCap"] = 20000, ["categories"] = new JsonArray("Expense") } }),
+            ["whitelist"] = new JsonArray()
+        }, Ev("章程+设立登记"));
+        await ActivatePending();
+    }
+
+    public async Task ActivatePending()
+    {
         foreach (var iv in await Rows("SELECT token,user_id FROM proj.invites WHERE kind='activate' AND used=FALSE"))
             await Submit("AccountActivated", Pg.S(iv["user_id"]), null, new JsonObject
             {

@@ -70,6 +70,8 @@ const EVENT_CN = {
   ScanReviewResolved: '扫码复核', QualityInspected: '质检登记', LogisticsScanned: '物流扫码', SalesScanned: '销售扫码',
   EmployeeShareSubscription: '员工入股', EmployeeShareGranted: '公司分股',
   CompanyInfoChanged: '公司信息变更', OperatorHandover: '操作员移交', TodoCompleted: '待办办结', AccountAdded: '新增成员账号',
+  ProfileContactUpdated: '个人联系方式更新', ProfileIdentityUpdated: '个人实名/账户资料更新', HandoverStarted: '操作员交接发起', HandoverAccepted: '交接接任确认', HandoverCancelled: '交接撤销', HandoverCompleted: '操作员交接完成',
+  EmergencyRequested: '紧急接管申请', EmergencyReviewed: '紧急接管核验', EmergencyCompleted: '紧急接管完成', EmergencyContactUpdated: '紧急联系人变更',
   EvidenceUploaded: '依据上传', SecurityAlert: '安全告警', AccountStatusChanged: '账号启停', LegalEntryAdded: '法务库新增条目',
   AccountActivated: '账号本人激活', LoginPasswordReset: '登录密码重置', OpSecretReset: '操作密码重置', LoginPasswordChanged: '登录密码修改', OpSecretChanged: '操作密码设置/修改', ResetInvited: '重置/激活邀请', ResolutionComment: '议案质询/意见'
 };
@@ -119,7 +121,7 @@ async function initInvite() {
     const j = await (await fetch('/api/invite-info?token=' + IV_TOKEN)).json();
     if (j.error) throw new Error(j.error);
     IV_KIND = j.kind;
-    $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('inviteView').style.display = 'block';
+    $('authView').style.display = 'none'; const sv1 = document.getElementById('setupView'); if (sv1) sv1.style.display = 'none'; $('inviteView').style.display = 'block';
     $('ivInfo').textContent = `${j.displayName}（${j.role}）· ${j.kind === 'activate' ? '账号激活' : j.kind === 'reset_login' ? '登录密码重置' : '操作密码重置'}：请核对本人身份后自行设置密码，链接一次性有效。`;
     $('ivPass').style.display = j.kind === 'reset_op' ? 'none' : 'block';
     $('ivOp').style.display = j.kind === 'reset_login' ? 'none' : 'block';
@@ -134,108 +136,14 @@ async function acceptInvite() {
 }
 // ---------- 设立向导（可视化表格） ----------
 const ROLES = [['Operator', '授权操作员'], ['BackupOperator', '后备操作员'], ['Chairman', '董事长'], ['Director', '董事'], ['Shareholder', '股东'], ['Supervisor', '监事'], ['Admin', 'IT管理员'], ['Employee', '员工']];
-let MEMBERS = [];
-let WLS = [];
-function showSetup() { $('authView').style.display = 'none'; $('setupView').style.display = 'block'; if (!MEMBERS.length) loadPreset(true); }
-function hideSetup() { $('setupView').style.display = 'none'; $('authView').style.display = 'block'; }
-function addMember(m) {
-  MEMBERS.push(m || { role: 'Shareholder', username: '', password: '', realName: '', idNumber: '', subscribed: '' });
-  renderMembers();
-}
-function delMember(i) { MEMBERS.splice(i, 1); renderMembers(); }
-function renderMembers() {
-  $('memberTable').querySelector('tbody').innerHTML = MEMBERS.map((m, i) => `<tr>
-    <td><select onchange="MEMBERS[${i}].role=this.value">${ROLES.map(r => `<option value="${r[0]}" ${m.role === r[0] ? 'selected' : ''}>${r[1]}</option>`).join('')}</select></td>
-    <td><input value="${esc(m.username)}" oninput="MEMBERS[${i}].username=this.value" placeholder="登录名"></td>
-    <td>${m.role === 'Operator' || m.role === 'BackupOperator' ? `<input type="password" value="${esc(m.password)}" oninput="MEMBERS[${i}].password=this.value" placeholder="登录密码(本人自设≥8位)"><input type="password" value="${esc(m.opSecret || '')}" oninput="MEMBERS[${i}].opSecret=this.value" placeholder="操作密码(本人自设≥8位)">` : '<span class="hint">本人经邀请链接自设</span>'}</td>
-    <td><input value="${esc(m.realName)}" oninput="MEMBERS[${i}].realName=this.value" placeholder="身份证上的姓名"></td>
-    <td><input value="${esc(m.idNumber)}" oninput="MEMBERS[${i}].idNumber=this.value" placeholder="18位身份证号" maxlength="18"></td>
-    <td><input type="number" value="${esc(m.subscribed)}" oninput="MEMBERS[${i}].subscribed=this.value" placeholder="0"></td>
-    <td><button class="ghost" onclick="delMember(${i})">移除</button></td></tr>`).join('');
-}
-function addWl(w) { WLS.push(w || { accountNo: '', holder: '' }); renderWl(); }
-function delWl(i) { WLS.splice(i, 1); renderWl(); }
-function renderWl() {
-  $('wlTable').querySelector('tbody').innerHTML = WLS.map((w, i) => `<tr>
-    <td><input value="${esc(w.accountNo)}" oninput="WLS[${i}].accountNo=this.value" placeholder="银行账号"></td>
-    <td><input value="${esc(w.holder)}" oninput="WLS[${i}].holder=this.value" placeholder="户名"></td>
-    <td><button class="ghost" onclick="delWl(${i})">移除</button></td></tr>`).join('');
-}
-const PRESETS = {
-  'llc-multi': { name: '玄铁栈道科技有限责任公司', type: '有限责任公司', cap: 1000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345'], ['Shareholder', 'alice', 'A#12345', 600000], ['Shareholder', 'bob', 'B#12345', 400000], ['Supervisor', 'sup', 'S#12345'], ['Admin', 'adm', 'Ad#12345']], wl: [['6222000011112222', '供应商A']] },
-  'llc-solo': { name: '玄铁栈道科技有限责任公司', type: '有限责任公司', cap: 1000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345', 1000000], ['Supervisor', 'sup', 'S#12345']], wl: [] },
-  'joint': { name: '玄铁栈道科技股份有限公司', type: '股份有限公司', cap: 5000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345'], ['Shareholder', 'alice', 'A#12345', 3000000], ['Shareholder', 'bob', 'B#12345', 2000000], ['Supervisor', 'sup', 'S#12345'], ['Admin', 'adm', 'Ad#12345']], wl: [['6222000011112222', '供应商A']] },
-  'sole': { name: '玄铁栈道科技中心', type: '个人独资企业', cap: 1000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345', 1000000], ['Supervisor', 'sup', 'S#12345']], wl: [] },
-  'partner': { name: '玄铁栈道科技合伙企业（普通合伙）', type: '合伙企业', cap: 1000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345'], ['Shareholder', 'alice', 'A#12345', 600000], ['Shareholder', 'bob', 'B#12345', 400000], ['Supervisor', 'sup', 'S#12345']], wl: [['6222000011112222', '供应商A']] },
-  'individual': { name: '玄铁栈道经营部', type: '个体工商户', cap: 100000, tags: '零售',
-    members: [['Operator', 'op', 'Op#12345', 100000], ['Supervisor', 'sup', 'S#12345']], wl: [] },
-  'foreign': { name: '玄铁栈道科技（外商投资）有限责任公司', type: '外商投资企业', cap: 1000000, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345'], ['Shareholder', 'alice', 'A#12345', 600000], ['Shareholder', 'bob', 'B#12345', 400000], ['Supervisor', 'sup', 'S#12345'], ['Admin', 'adm', 'Ad#12345']], wl: [['6222000011112222', '供应商A']] },
-  'branch': { name: '玄铁栈道科技有限责任公司南阳分公司', type: '分支机构', cap: 0, tags: '软件',
-    members: [['Operator', 'op', 'Op#12345'], ['Supervisor', 'sup', 'S#12345']], wl: [] }
-};
-function loadPreset(skipConfirm) {
-  if (!skipConfirm && !confirm('建议检查您公司营业执照上的全名，和您所勾选的企业类型。\n\n取消 = 不载入模板\n确定 = 载入模板（载入后请逐项修改为真实信息）')) return;
-  const p = PRESETS[$('setupPreset').value] || PRESETS['llc-multi'];
-  $('coName').value = p.name; $('coType').value = p.type; $('coCap').value = p.cap; $('coTags').value = p.tags;
-  MEMBERS = p.members.map(m => ({ role: m[0], username: m[1], password: m[2], realName: '', idNumber: '', subscribed: m[3] ?? '' }));
-  WLS = p.wl.map(w => ({ accountNo: w[0], holder: w[1] }));
-  renderMembers(); renderWl();
-}
-async function doSetup() {
-  // 表单校验
-  const name = $('coName').value.trim();
-  if (!name) return setupErr('请填写企业全名（对照营业执照）');
-  if (!MEMBERS.length) return setupErr('请至少添加一名成员');
-  if (!MEMBERS.some(m => m.role === 'Operator')) return setupErr('必须有一名授权操作员（Operator）');
-  for (const m of MEMBERS) {
-    const isOp = m.role === 'Operator' || m.role === 'BackupOperator';
-    if (!m.username || (isOp && (!m.password || m.password.length < 8))) return setupErr(`成员 ${m.realName || m.username || '(未命名)'} 缺登录名或操作员本人登录密码(≥8位)`);
-    if (isOp && (!m.opSecret || m.opSecret.length < 8)) return setupErr(`操作员 ${m.username} 须本人自设操作密码(≥8位，重要操作二次认证用)`);
-    if (!m.realName.trim()) return setupErr(`成员 ${m.username} 缺真实姓名（实名制）`);
-    if (!/^\d{17}[\dXx]$/.test(m.idNumber.trim())) return setupErr(`成员 ${m.username} 身份证号须为18位`);
-  }
-  if (!confirm('请确认你填写的各项是否正确（企业全名/类型/成员实名/认缴额/治理参数）。\n\n取消 = 返回重新修改\n确认 = 正式载入公司到系统（设立仅一次，入链后不可撤销）')) return;
-  const sub = m => Number(m.subscribed) || 0;
-  const accounts = MEMBERS.map(m => {
-    const isOp = m.role === 'Operator' || m.role === 'BackupOperator';
-    const a = { username: m.username.trim(), displayName: m.realName.trim(), role: m.role, realName: m.realName.trim(), idNumber: m.idNumber.trim() };
-    if (isOp) { a.password = m.password; a.opSecret = m.opSecret; } // 其余成员密码由本人经邀请链接自设，操作员不可知
-    if (sub(m) > 0) { a.partyId = m.username.trim(); a.subscribed = sub(m); }
-    return a;
-  });
-  const rules = [
-    { kind: 'Charter.Voting', params: { basis: 'Subscribed', threshold: Number($('voteThreshold').value) } },
-    { kind: 'Charter.ExitValuation', params: { method: 'NetAsset', installments: 3 } },
-    { kind: 'Charter.Dividend', params: { payoutRatio: Number($('payoutRatio').value) || 1, forceMinRatio: Number($('forceMinRatio').value) || 0 } },
-    { kind: 'RoutineAuth', params: { singleLimit: Number($('singleLimit').value) || 0, monthlyCap: Number($('monthlyCap').value) || 0, categories: ['Expense'] } }
-  ];
-  if ($('coType').value === '合伙企业') {
-    const holders = accounts.filter(a => a.subscribed > 0);
-    const total = holders.reduce((s, a) => s + a.subscribed, 0);
-    if (total > 0) rules.push({ kind: 'Partnership.Allocation', params: { partners: holders.map(a => ({ partyId: a.partyId, ratio: Math.round(a.subscribed / total * 1000000) / 1000000, isNatural: true })) } });
-  }
-  rules.push(...collectExRules());
-  const payload = {
-    company: { name, type: $('coType').value, registeredCapital: Number($('coCap').value) || 0, industryTags: $('coTags').value.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-    accounts, charterRules: rules,
-    whitelist: WLS.filter(w => w.accountNo && w.holder)
-  };
-  try {
-    const j = await api('/api/setup', 'POST', payload);
-    $('setupMsg').className = 'msg ok'; $('setupMsg').textContent = '设立完成，事件哈希 ' + j.hash + '。其他成员账号待本人激活：请登录后在「系统管理→组织权限」复制邀请链接发送本人自设密码。请返回登录。';
-    $('setupEntry').style.display = 'none';
-    setTimeout(hideSetup, 1500);
-  } catch (e) { setupErr(e.message); }
-}
-function setupErr(msg) { $('setupMsg').className = 'msg err'; $('setupMsg').textContent = msg; }
-// 已设立则不再显示设立向导
-fetch('/api/setup-status').then(r => r.json()).then(s => { if (s.founded) $('setupEntry').style.display = 'none'; }).catch(() => { });
+// 设立向导隔离：仅未设立时动态加载 /wizard.js；设立后服务端对该文件永久404（无闪现、无代码可分析）
+fetch('/api/setup-status').then(r => r.json()).then(s => {
+  if (s.founded) return;
+  const entry = document.createElement('div'); entry.id = 'setupEntry';
+  entry.innerHTML = '<p class="hint">首次使用请先完成公司设立向导（仅一次，章程条款全体确认后入链固化）。</p><button class="ghost" onclick="showSetup()">公司设立向导</button>';
+  $('authView').insertBefore(entry, $('authMsg'));
+  const sc = document.createElement('script'); sc.src = '/wizard.js'; document.body.appendChild(sc);
+}).catch(() => { });
 loadCaptcha(); initInvite();
 
 // ---------- 主框架 ----------
@@ -262,7 +170,7 @@ const ROLE_TABS = {
   Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'legal'],
   Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'legal', 'contract', 'analytics'],
   Employee: ['dash', 'account', 'quick'],
-  FormerOperator: ['dash', 'account', 'quick']
+  FormerOperator: ['dash', 'account', 'quick', 'events', 'res', 'audit']
 };
 const visibleTabs = () => { const lim = ROLE_TABS[ME?.role]; return lim ? TABS.filter(t => lim.includes(t[0])) : TABS; };
 let curTab = 'dash';
@@ -284,7 +192,7 @@ function renderSub(pid) {
 function openPrimary(pid) { const tabs = subTabsOf(pid); openTab(tabs[0][0]); }
 async function boot() {
   try { ME = await api('/api/me'); } catch { TOKEN = ''; localStorage.removeItem('equi_token'); return; }
-  $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'block';
+  $('authView').style.display = 'none'; const sv2 = document.getElementById('setupView'); if (sv2) sv2.remove(); $('mainView').style.display = 'block';
   $('userBox').innerHTML = `<b>${esc(ME.userId)}</b> · ${esc(ME.role)} ${ME.frozen ? '<span class="tag err">已冻结</span>' : ''} <button class="ghost" onclick="logout()">退出</button>`;
   $('tabs').innerHTML = NAV_PRIMARY.map(p => [p[0], p[1], p[2].filter(t => { const lim = ROLE_TABS[ME.role]; return !lim || lim.includes(t[0]); })]).filter(p => p[2].length).map(p => `<button id="prim-${p[0]}" onclick="openPrimary('${p[0]}')">${p[1]}</button>`).join('');
   openTab(matchMedia('(max-width:768px)').matches ? 'quick' : 'dash');
@@ -332,7 +240,7 @@ const RENDER = {
     if (c.name) $('brandName').textContent = c.name;
     const st = await fetch('/api/setup-status').then(r => r.json()).catch(() => ({}));
     const resetBtn = (ME.role === 'Operator' && st.graceWindow)
-      ? `<div class="panel" style="border-color:var(--err)"><b style="color:var(--err)">设立冷静期（一个月内）</b><p class="hint">设立后 30 天内可清空重来；窗口关闭后一切变更只能走决议事件。</p><button class="warn" onclick="doReset()">清空数据库并重新设立（不可恢复）</button></div>` : '';
+      ? `<div class="panel"><b>设立冷静期（一个月内）</b><p class="hint">冷静期不提供"清空重来"：企业数据/决议/事件流/合同永久保留。资料更正走「个人账号」或更正决议；更换操作员走「组织权限→操作员交接」；操作员失联/重病/失能/去世走「紧急接管」。</p></div>` : '';
     $('tabBody').innerHTML = `<h2>${esc(c.name || '')} <span class="tag ok">${esc(c.company_type || '')}</span></h2>
     <div class="cards">
       <div class="card"><div class="v">${money(c.registered_capital)}</div><div class="k">注册资本</div></div>
@@ -593,11 +501,34 @@ const RENDER = {
   },
   async account() {
     const p = await api('/api/my-profile');
-    $('tabBody').innerHTML = `<h2>个人账号（凭据本人自设 · 操作员不可查看）</h2>
+    $('tabBody').innerHTML = `<h2>个人账号（资料与凭据本人自维护 · 操作员不可查看他人密码）</h2>
     <div class="panel"><p class="row"><b>${esc(p.displayName)}</b> · ${esc((ROLES.find(r => r[0] === p.role) || [])[1] || p.role)} ${p.partyId ? '· 股东身份 ' + esc(p.partyId) : ''} · 实名 ${esc(p.realName || '')} · 证件 ${esc(p.idMasked || '')}</p>
-    <p class="hint">登录密码与操作密码仅本人设置、哈希存证；忘记时请操作员发送一次性重置链接（24小时有效），操作员不能查看或代设。重要操作（股权/分红执行/规则/更正/权限/大额资金等）须操作密码二次认证。</p></div>
+    <p class="hint">登录密码与操作密码仅本人设置、PBKDF2 哈希存证（不可逆）；忘记时请操作员发送一次性重置链接（24小时有效），操作员不能查看或代设。重要操作须操作密码二次认证。姓名/身份证/银行/社保修改须二次核验并留痕；联系方式可自行修改。</p></div>
+    <div class="card"><h4>个人实名与账户资料（修改须操作密码二次核验）</h4>
+      <div class="grid2">
+        <div><label>真实姓名</label><input id="acRealName" value="${esc(p.realName || '')}"></div>
+        <div><label>身份证号（18位）</label><input id="acIdNumber" placeholder="修改须核验" maxlength="18"></div>
+        <div><label>银行账号</label><input id="acBank" value="${esc(p.bankAccount || '')}"></div>
+        <div><label>社保账号</label><input id="acSocial" value="${esc(p.socialAccount || '')}"></div>
+      </div>
+      <div class="row"><input id="acIdOp" type="password" placeholder="操作密码（二次核验）"><button onclick="saveIdentity()">核验并保存</button></div><p id="acIdMsg" class="msg"></p></div>
+    <div class="card"><h4>联系方式（本人自行修改）</h4>
+      <div class="grid2">
+        <div><label>微信号</label><input id="acWechat" value="${esc(p.wechat || '')}"></div>
+        <div><label>支付宝</label><input id="acAlipay" value="${esc(p.alipay || '')}"></div>
+        <div><label>钉钉号</label><input id="acDingtalk" value="${esc(p.dingtalk || '')}"></div>
+        <div><label>邮箱</label><input id="acEmail" value="${esc(p.email || '')}"></div>
+      </div>
+      <button onclick="saveContact()">保存联系方式</button><p id="acCtMsg" class="msg"></p></div>
     <div class="card"><h4>修改登录密码</h4><div class="row"><input id="acOld" type="password" placeholder="原登录密码"><input id="acNew" type="password" placeholder="新登录密码(≥8位)"><button onclick="chgPwd()">修改（原会话失效）</button></div><p id="acMsg" class="msg"></p></div>
-    <div class="card"><h4>${p.hasOp ? '修改操作密码' : '设置操作密码（重要操作二次认证必需）'}</h4><div class="row"><input id="acLogin" type="password" placeholder="登录密码核验">${p.hasOp ? '<input id="acOldOp" type="password" placeholder="原操作密码">' : ''}<input id="acNewOp" type="password" placeholder="新操作密码(≥8位)"><button onclick="chgOp()">设置/修改</button></div><p id="acOpMsg" class="msg"></p></div>`;
+    <div class="card"><h4>${p.hasOp ? '修改操作密码' : '设置操作密码（重要操作二次认证必需）'}</h4><div class="row"><input id="acLogin" type="password" placeholder="登录密码核验">${p.hasOp ? '<input id="acOldOp" type="password" placeholder="原操作密码">' : ''}<input id="acNewOp" type="password" placeholder="新操作密码(≥8位)"><button onclick="chgOp()">设置/修改</button></div><p id="acOpMsg" class="msg"></p></div>
+    <div class="card"><h4>操作员交接（与我相关）</h4><div id="acHoBox" class="hint">加载中…</div></div>`;
+    try {
+      const hs = await api('/api/handovers');
+      $('acHoBox').innerHTML = hs.length ? table([['handover_id', '交接单'], ['from_user', '原操作员'], ['to_user', '接任者'], ['status', '状态'], ['effective_at', '生效时点']], hs,
+        { status: v => tag(v, { Pending: 'warn', Accepted: 'warn', Closed: 'ok', Cancelled: 'dim' }), handover_id: (v, r) => esc(v) + (r.to_user === ME.userId && r.status === 'Pending' ? ` <button class="ghost" onclick="hoAccept('${esc(v)}')">确认接任</button>` : '') + (r.to_user === ME.userId && r.status === 'Accepted' ? ` <button class="ghost" onclick="hoComplete('${esc(v)}')">完成交接</button>` : '') + (r.from_user === ME.userId && (r.status === 'Pending' || r.status === 'Accepted') ? ` <button class="ghost" onclick="hoCancel('${esc(v)}')">撤销</button>` : '') })
+        : '暂无与我相关的交接单。';
+    } catch (e) { $('acHoBox').textContent = e.message; }
   },
   async events() {
     const es = await api('/api/events?limit=100');
@@ -757,7 +688,7 @@ async function evPost(type, payload, resNo, fileId, msgId) {
   return api('/api/events', 'POST', { type, resolutionNo: resNo || null, payload, evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op || undefined });
 }
 // 重要操作清单（与服务端 Guard.CriticalOps 同口径）：操作密码二次认证
-const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged']);
+const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged', 'HandoverStarted', 'HandoverCompleted', 'ProfileIdentityUpdated', 'EmergencyCompleted', 'EmergencyContactUpdated']);
 function askOp() {
   return new Promise(res => {
     let d = document.getElementById('opModal');
@@ -991,12 +922,6 @@ async function exportPkg() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'equiledger-evidence-package.json'; a.click();
 }
 async function doAnchor() { const j = await api('/api/anchor', 'POST', {}); alert(j.note); }
-async function doReset() {
-  if (!confirm('⚠️ 清空数据库：全部事件、账目、依据文件将被删除且不可恢复！\n仅限设立后一个月内。确定继续？')) return;
-  if (!confirm('再次确认：清空后需重新走设立向导。确定清空？')) return;
-  try { await api('/api/reset', 'POST', {}); alert('已清空。请重新设立公司。'); logout(); }
-  catch (e) { alert(e.message); }
-}
 
 // ---------- 开发者信息（部署时修改此处；二维码图片放 web/dev-wechat-qr.png） ----------
 const DEVELOPER = { name: 'XTZDDJ', wechat: 'XTZDDJ', qq: '248197309 / 68822685', email: 'admin@djkz.top', qr: '/dev-wechat-qr.png' };
@@ -1274,42 +1199,7 @@ function irCollect() {
   (IR_FIELDS[$('irKind').value] || IR_FIELDS.Other).forEach(([k, , t]) => { const el = $('ir-' + k); if (el && el.value !== '') d[k] = t === 'num' ? Number(el.value) : el.value; });
   return d;
 }
-// 设立向导高级章程条款：中文行编辑，无 JSON
-const EX_KINDS = {
-  'Charter.Inheritance': { cn: '继承条款', f: [['mode', '处理方式', 'sel', { Inherit: '继承人继承', Buyout: '公司回购' }]] },
-  'Charter.Voting': { cn: '表决规则', f: [['basis', '表决依据', 'sel', { Subscribed: '按认缴', PaidIn: '按实缴' }], ['threshold', '通过比例(0-1)', 'num']] },
-  'Charter.ExitValuation': { cn: '退出估值', f: [['method', '估值方法', 'sel', { NetAsset: '净资产', Appraisal: '评估值' }], ['installments', '分期期数', 'num']] },
-  'Charter.Dividend': { cn: '分红规则', f: [['payoutRatio', '分配比例(0-1)', 'num'], ['forceMinRatio', '强制最低比例', 'num']] },
-  'RoutineAuth': { cn: '日常授权', f: [['singleLimit', '单笔限额', 'num'], ['monthlyCap', '月度上限', 'num']] },
-  'Custom': { cn: '自定义(律师提供标识)', f: [] }
-};
-function exFields(sel) {
-  const box = sel.parentNode.querySelector('.exf'); const k = sel.value;
-  if (k === 'Custom') { box.innerHTML = `<input class="exck" placeholder="条款标识(律师提供)" style="flex:1"><input class="expk" placeholder="参数名" style="flex:1"><input class="expv" placeholder="参数值" style="flex:1">`; return; }
-  box.innerHTML = EX_KINDS[k].f.map(([key, label, t, opts]) => t === 'sel'
-    ? `<select data-k="${key}" title="${label}">${Object.entries(opts).map(([a, b]) => `<option value="${a}">${b}</option>`).join('')}</select>`
-    : `<input data-k="${key}" type="number" step="0.01" placeholder="${label}" style="width:140px">`).join('');
-}
-function addExRule() {
-  $('exRules').insertAdjacentHTML('beforeend', `<div class="row exrule"><select class="exk" onchange="exFields(this)">${Object.entries(EX_KINDS).map(([k, v]) => `<option value="${k}">${v.cn}</option>`).join('')}</select><span class="exf row" style="flex:1"></span><button class="ghost" onclick="this.parentNode.remove()">删</button></div>`);
-  exFields($('exRules').lastElementChild.querySelector('.exk'));
-}
-function collectExRules() {
-  const out = [];
-  document.querySelectorAll('#exRules .exrule').forEach(r => {
-    const k = r.querySelector('.exk').value;
-    if (k === 'Custom') {
-      const ck = r.querySelector('.exck').value.trim(); if (!ck) return;
-      const pk = r.querySelector('.expk').value.trim(), pv = r.querySelector('.expv').value.trim();
-      const params = {}; if (pk) params[pk] = (pv !== '' && !isNaN(Number(pv))) ? Number(pv) : pv;
-      out.push({ kind: ck, params }); return;
-    }
-    const params = {};
-    r.querySelectorAll('.exf [data-k]').forEach(el => { params[el.dataset.k] = el.tagName === 'SELECT' ? el.value : (el.value === '' ? null : Number(el.value)); });
-    out.push({ kind: k, params });
-  });
-  return out;
-}
+// 设立向导高级章程条款编辑已随向导隔离至 wizard.js（设立后不下发）
 // 扫码业务包：按贴码类型给出中文字段
 const PK_FIELDS = {
   ProductionPack: [['orderNo', '工单号'], ['completedQty', '完成数量', 'num'], ['warehouse', '仓库'], ['employeeId', '员工编号'], ['process', '工序']],
@@ -1500,7 +1390,191 @@ for (const [tab, kinds] of Object.entries(MENU_BIZ)) {
   };
 }
 const baseOrg = RENDER['org'];
-RENDER['org'] = async () => { await baseOrg(); if (ME.role === 'Operator') { try { $('tabBody').insertAdjacentHTML('beforeend', await orgAccountsPanel()); } catch (e) { } } };
+RENDER['org'] = async () => {
+  await baseOrg();
+  if (ME.role === 'Operator') {
+    try { $('tabBody').insertAdjacentHTML('beforeend', await orgAccountsPanel()); } catch (e) { }
+    try { $('tabBody').insertAdjacentHTML('beforeend', await orgHandoverPanel()); } catch (e) { }
+    try { $('tabBody').insertAdjacentHTML('beforeend', await orgEmergencyPanel()); } catch (e) { }
+  }
+};
+const baseRes = RENDER['res'];
+RENDER['res'] = async () => {
+  await baseRes();
+  if (['Operator', 'Chairman', 'Director', 'Shareholder', 'Supervisor'].includes(ME.role)) {
+    try { $('tabBody').insertAdjacentHTML('beforeend', await emergencyPanel()); } catch (e) { }
+  }
+};
+
+// ---------- 1.5.0 个人资料自维护 / 操作员交接 / 紧急接管 ----------
+async function saveIdentity() {
+  const op = await askOp();
+  if (!op) { $('acIdMsg').className = 'msg err'; $('acIdMsg').textContent = '已取消：资料修改需本人操作密码二次核验'; return; }
+  const body = { opSecret: op, bankAccount: $('acBank').value.trim(), socialAccount: $('acSocial').value.trim() };
+  const rn = $('acRealName').value.trim(); if (rn) body.realName = rn;
+  const idn = $('acIdNumber').value.trim(); if (idn) body.idNumber = idn;
+  try { await api('/api/my-profile', 'POST', body); $('acIdMsg').className = 'msg ok'; $('acIdMsg').textContent = '已核验保存并入链留痕'; openTab('account'); }
+  catch (e) { $('acIdMsg').className = 'msg err'; $('acIdMsg').textContent = e.message; }
+}
+async function saveContact() {
+  try {
+    await api('/api/my-profile', 'POST', { wechat: $('acWechat').value.trim(), alipay: $('acAlipay').value.trim(), dingtalk: $('acDingtalk').value.trim(), email: $('acEmail').value.trim() });
+    $('acCtMsg').className = 'msg ok'; $('acCtMsg').textContent = '已保存并入链留痕';
+  } catch (e) { $('acCtMsg').className = 'msg err'; $('acCtMsg').textContent = e.message; }
+}
+async function hoAccept(id) { try { await api('/api/handover-accept', 'POST', { handoverId: id }); openTab('account'); } catch (e) { alert(e.message); } }
+async function hoCancel(id) { if (!confirm('撤销该交接单？原操作员权限不变。')) return; try { await api('/api/handover-cancel', 'POST', { handoverId: id }); openTab('account'); } catch (e) { alert(e.message); } }
+async function hoComplete(id) {
+  const op = await askOp(); if (!op) return;
+  try { await api('/api/handover-complete', 'POST', { handoverId: id, opSecret: op }); alert('交接完成：原操作员会话已撤销、待办已转交、历史保留。请以新操作员身份重新登录。'); logout(); }
+  catch (e) { alert(e.message); }
+}
+async function hoStart() {
+  const op = await askOp(); if (!op) return;
+  const f = $('hoFile').files[0];
+  if (!f) { alert('请上传交接授权书/交接清单（凡变更必有依据）'); return; }
+  const fd = new FormData(); fd.append('file', f);
+  const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+  const j = await r.json(); if (!r.ok) { alert(j.error); return; }
+  const payload = { effectiveAt: $('hoAt').value ? new Date($('hoAt').value).toISOString() : new Date().toISOString(), note: $('hoNote').value };
+  if ($('hoTo').value === '__new') payload.successor = { username: $('hoUn').value.trim(), realName: $('hoRn').value.trim(), idNumber: $('hoId').value.trim() };
+  else payload.toUserId = $('hoTo').value;
+  try {
+    const j2 = await api('/api/handover', 'POST', { payload, resolutionNo: $('hoRes').value || null, evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op });
+    alert('交接已发起：' + j2.handoverId + '。接任者须本人登录确认接任，并于生效时点完成切换；新人员经邀请链接自设凭据。');
+    openTab('org');
+  } catch (e) { alert(e.message); }
+}
+async function orgHandoverPanel() {
+  const [as, hs] = await Promise.all([api('/api/accounts'), api('/api/handovers')]);
+  return `<div class="panel"><h3>操作员交接（不清库 · 不删原账号 · 不继承密码 · 不共用账号）</h3>
+  <p class="hint">流程：发起交接（授权文件；多元主体另须 OperatorHandover 决议）→ 接任者本人确认 → 约定生效时点完成切换 → 原操作员会话/设备凭据撤销、转 FormerOperator、历史仍归属本人、待办转交。企业数据完整保留。</p>
+  <div class="grid2">
+    <div><label>接任者</label><select id="hoTo">${as.filter(a => a.role !== 'Operator' && a.status === 'Active').map(a => `<option value="${esc(a.user_id)}">${esc(a.display_name)}（${esc(a.user_id)}）</option>`).join('')}<option value="__new">邀请新人员（链接自设凭据）</option></select></div>
+    <div><label>权限切换生效时点</label><input id="hoAt" type="datetime-local"></div>
+    <div><label>新人员登录名</label><input id="hoUn" placeholder="邀请新人员时填"></div>
+    <div><label>新人员真实姓名</label><input id="hoRn"></div>
+    <div><label>新人员身份证号</label><input id="hoId" maxlength="18"></div>
+    <div><label>交接决议编号（多元主体必填）</label><input id="hoRes" placeholder="RES-…（OperatorHandover）"></div>
+  </div>
+  <div class="row"><input id="hoNote" placeholder="交接说明" style="flex:1"><input type="file" id="hoFile"><button onclick="hoStart()">发起交接（二次认证）</button></div>
+  ${hs.length ? table([['handover_id', '交接单'], ['from_user', '原操作员'], ['to_user', '接任者'], ['status', '状态'], ['effective_at', '生效时点']], hs, { status: v => tag(v, { Pending: 'warn', Accepted: 'warn', Closed: 'ok', Cancelled: 'dim' }) }) : ''}</div>`;
+}
+async function orgEmergencyPanel() {
+  const ec = await api('/api/emergency-contact');
+  return `<div class="panel"><h3>紧急联系人登记（不自动取得任何系统权限）</h3>
+  <p class="hint">仅用于操作员失联/重病/失能/去世时的紧急接管申请通道；申请须核验登记姓名+联系方式，接管须法律身份与实际授权材料核验。</p>
+  <div class="grid2">
+    <div><label>姓名</label><input id="ecName2" value="${esc(ec.name || '')}"></div>
+    <div><label>关系</label><input id="ecRel2" value="${esc(ec.relation || '')}"></div>
+    <div><label>联系方式</label><input id="ecPhone2" value="${esc(ec.phone || '')}"></div>
+    <div><label>备用渠道</label><input id="ecBackup2" value="${esc(ec.backup || '')}"></div>
+    <div><label>有权发起紧急接管</label><select id="ecCan2"><option value="1" ${ec.canInitiate ? 'selected' : ''}>是</option><option value="0" ${!ec.canInitiate ? 'selected' : ''}>否</option></select></div>
+    <div><label>需核验文件</label><input id="ecDocs2" value="${esc(ec.docs || '')}"></div>
+  </div>
+  <div class="row"><input type="file" id="ecFile"><button onclick="ecSave()">变更登记（二次认证）</button></div><p id="ecMsg" class="msg"></p></div>`;
+}
+async function ecSave() {
+  const op = await askOp(); if (!op) return;
+  const f = $('ecFile').files[0];
+  if (!f) { $('ecMsg').className = 'msg err'; $('ecMsg').textContent = '请上传变更依据'; return; }
+  const fd = new FormData(); fd.append('file', f);
+  const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+  const j = await r.json(); if (!r.ok) { $('ecMsg').className = 'msg err'; $('ecMsg').textContent = j.error; return; }
+  try {
+    await api('/api/emergency-contact', 'POST', {
+      contact: { name: $('ecName2').value.trim(), relation: $('ecRel2').value.trim(), phone: $('ecPhone2').value.trim(), backup: $('ecBackup2').value.trim(), canInitiate: $('ecCan2').value === '1', docs: $('ecDocs2').value.trim() },
+      evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op
+    });
+    $('ecMsg').className = 'msg ok'; $('ecMsg').textContent = '已变更并入链留痕';
+  } catch (e) { $('ecMsg').className = 'msg err'; $('ecMsg').textContent = e.message; }
+}
+async function emergencyPanel() {
+  const cs = await api('/api/emergency/cases');
+  return `<div class="panel"><h3>紧急接管案件（法律身份+实际授权核验 · 接管≠数据重置）</h3>
+  <p class="hint">申请入链后操作员高风险权限与会话暂停；批准须附继承/授权/登记变更等法律材料；继任者经一次性链接自设凭据后就任，原操作员历史永久保留。</p>` +
+    (cs.length ? table([['case_id', '案件'], ['applicant_name', '申请人'], ['relation', '关系'], ['reason', '事由'], ['status', '状态'], ['successor_user_id', '继任者']], cs,
+      { status: v => tag(v, { Pending: 'warn', Approved: 'warn', Closed: 'ok', Rejected: 'dim' }), case_id: (v, r) => esc(v) + (r.status === 'Pending' ? ` <button class="ghost" onclick="emReview('${esc(v)}',true)">批准</button><button class="ghost" onclick="emReview('${esc(v)}',false)">驳回</button>` : '') })
+      : '<p class="hint">暂无案件。</p>') +
+    `<div class="row"><input id="emLegalFile" type="file"><span class="hint">批准时上传法律核验材料（入链存证）</span></div><p id="emMsg" class="msg"></p></div>`;
+}
+async function emReview(cid, approve) {
+  let legal = [];
+  if (approve) {
+    const f = $('emLegalFile')?.files?.[0];
+    if (!f) { $('emMsg').className = 'msg err'; $('emMsg').textContent = '批准须先上传法律核验材料'; return; }
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+    const j = await r.json(); if (!r.ok) { $('emMsg').className = 'msg err'; $('emMsg').textContent = j.error; return; }
+    legal = [{ name: j.fileName, hash: j.hash }];
+  }
+  try {
+    const j2 = await api('/api/emergency/review', 'POST', { caseId: cid, approve, legalRefs: legal, note: '' });
+    if (j2.inviteLink) prompt('核验批准。继任者一次性激活链接（复制交付本人自设凭据）：', location.origin + j2.inviteLink);
+    openTab('res');
+  } catch (e) { $('emMsg').className = 'msg err'; $('emMsg').textContent = e.message; }
+}
+// 公开紧急接管申请（登录页入口）：材料客户端哈希入链，原件核验时线下提交
+async function fileHash(f) {
+  const buf = await f.arrayBuffer();
+  const h = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+let EM_CASE = null, EM_TOKEN = null;
+function showEmergency() {
+  let v = document.getElementById('emView');
+  if (!v) { v = document.createElement('div'); v.id = 'emView'; v.className = 'panel narrow'; document.body.appendChild(v); }
+  $('authView').style.display = 'none'; v.style.display = 'block';
+  v.innerHTML = `<h2>紧急接管申请</h2>
+  <p class="hint">仅设立时登记且被授权的紧急联系人可申请。申请入链后暂停现任操作员高风险权限与会话；核验须死亡/失能证明与继承/授权法律材料；紧急联系人不自动成为操作员、不自动取得数据查看权。接管不清空企业数据。</p>
+  <div class="grid2">
+    <div><label>登记紧急联系人姓名</label><input id="emCn"></div>
+    <div><label>登记联系方式</label><input id="emCp"></div>
+    <div><label>申请人姓名</label><input id="emAn"></div>
+    <div><label>与操作员关系</label><input id="emRel"></div>
+    <div><label>事由</label><input id="emReason" placeholder="失联/重病/失能/去世"></div>
+    <div><label>继任者登录名</label><input id="emUn"></div>
+    <div><label>继任者真实姓名</label><input id="emRn"></div>
+    <div><label>继任者身份证号</label><input id="emId" maxlength="18"></div>
+  </div>
+  <div class="row"><input type="file" id="emProof"><span class="hint">死亡/失能证明等（哈希入链，原件核验时线下提交）</span></div>
+  <button onclick="emSubmit()">提交申请</button>
+  <div id="emOut" class="msg"></div>
+  <div id="emReviewBox" style="display:none">
+    <h3>核验（企业无其他在世治理身份：联系人凭一次性令牌提交法律材料）</h3>
+    <div class="row"><input type="file" id="emLegal2"><button onclick="emTokenReview()">提交核验材料并批准</button></div>
+  </div>
+  <button class="ghost" onclick="document.getElementById('emView').style.display='none';$('authView').style.display='block';">← 返回登录</button>`;
+}
+async function emSubmit() {
+  const f = $('emProof').files[0];
+  if (!f) { $('emOut').className = 'msg err'; $('emOut').textContent = '请上传证明材料'; return; }
+  const hash = await fileHash(f);
+  try {
+    const j = await api('/api/emergency/request', 'POST', {
+      contactName: $('emCn').value.trim(), contactPhone: $('emCp').value.trim(), applicantName: $('emAn').value.trim(),
+      relation: $('emRel').value.trim(), reason: $('emReason').value.trim(),
+      successor: { username: $('emUn').value.trim(), realName: $('emRn').value.trim(), idNumber: $('emId').value.trim() },
+      proof: [{ name: f.name, hash }]
+    });
+    EM_CASE = j.caseId; EM_TOKEN = j.reviewToken;
+    $('emOut').className = 'msg ok';
+    $('emOut').textContent = j.reviewByGovernance
+      ? `申请已入链 ${j.caseId}：操作员高风险权限已暂停。请通知在世治理身份（股东/董事/监事）登录「决议→紧急接管案件」核验。`
+      : `申请已入链 ${j.caseId}：操作员高风险权限已暂停。企业无其他在世治理身份：请在下方凭一次性令牌提交法律核验材料。`;
+    if (j.reviewToken) $('emReviewBox').style.display = 'block';
+  } catch (e) { $('emOut').className = 'msg err'; $('emOut').textContent = e.message; }
+}
+async function emTokenReview() {
+  const f = $('emLegal2').files[0];
+  if (!f) { alert('请上传法律核验材料'); return; }
+  const hash = await fileHash(f);
+  try {
+    const j = await api('/api/emergency/review', 'POST', { caseId: EM_CASE, approve: true, reviewToken: EM_TOKEN, legalRefs: [{ name: f.name, hash }] });
+    if (j.inviteLink) prompt('核验批准。继任者一次性激活链接（复制交付本人自设凭据后完成接管）：', location.origin + j.inviteLink);
+    else alert('核验批准：继任者经一次性激活链接自设凭据后就任。');
+  } catch (e) { alert(e.message); }
+}
 
 // ---------- 商业授权阶段界面（注入包生效；干净包社区模式零影响） ----------
 let LIC = null;
@@ -1530,7 +1604,7 @@ function licChip(p) {
   else el.innerHTML = `<span class="tag err">授权无效 ${renew}</span>`;
 }
 function licActivateView(p) {
-  $('authView').style.display = 'none'; $('setupView').style.display = 'none'; $('mainView').style.display = 'none';
+  $('authView').style.display = 'none'; const sv3 = document.getElementById('setupView'); if (sv3) sv3.style.display = 'none'; $('mainView').style.display = 'none';
   let v = document.getElementById('licView');
   if (!v) { v = document.createElement('div'); v.id = 'licView'; v.className = 'panel narrow'; document.body.appendChild(v); }
   v.style.display = 'block';

@@ -74,7 +74,7 @@ public class ModuleInvestmentTests : IAsyncLifetime
     [Fact]
     public async Task A11_IndividualBusiness_No_CorporateTax()
     {
-        await _f.Found("个体工商户");
+        await _f.FoundSolo("个体工商户"); // 独资类设立仅操作员+监事（1.5.0 身份限制）
         await _f.Submit("RevenueRecorded", "op", null, new JsonObject { ["amount"] = 1_010_000m, ["customer"] = "客户Z" }, Fixture.Ev("合同+发票"));
         // 经营所得 100 万减半：284500/2 = 142250
         Assert.Equal(142_250m, await _f.ScalarD("SELECT MAX(amount) FROM proj.calc_results WHERE kind='IncomeTax' AND subject='个体工商户'"));

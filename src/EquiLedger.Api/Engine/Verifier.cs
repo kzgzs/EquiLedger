@@ -25,7 +25,8 @@ public class Verifier
         "contracts", "module_states", "todos", "bank_flows", "whitelist_accounts", "investors",
         "evidence_files", "routine_usage", "impact_lists", "sales_orders", "commissions", "bonuses", "access_logs", "legal_library", "external_investments",
         "ip_rights", "ip_events_log", "intangible_assets", "amort_runs", "esop_plans", "esop_virtual_dividends",
-        "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans"
+        "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans",
+        "handovers", "emergency_cases"
     };
     // 仅参与重建不参与比对：邀请令牌为运营态（旧链重放会按新规则补生成，历史库无对应行）
     private static readonly string[] TruncateOnly = { "invites" };

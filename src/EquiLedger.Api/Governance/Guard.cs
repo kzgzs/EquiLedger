@@ -40,8 +40,11 @@ public static class Guard
         "RuleActivated", "CorrectionRecorded", "ModuleSwitchChanged", "AccountAdded", "AccountStatusChanged",
         "OperatorHandover", "PayrollPaid", "PurchasePaid", "LoanReceived", "LoanRepaid",
         "IpCapitalized", "IpDisposed", "EsopGranted", "EsopExited", "VirtualDividendPaid",
-        "InvestmentMade", "CompanyInfoChanged"
+        "InvestmentMade", "CompanyInfoChanged",
+        "HandoverStarted", "HandoverCompleted", "ProfileIdentityUpdated", "EmergencyCompleted", "EmergencyContactUpdated"
     };
+    /// <summary>独资类主体：老板即唯一股东/经营者，向导默认仅操作员+监事；后续入股另行走增资事件。</summary>
+    public static readonly HashSet<string> SoloTypes = new() { "一人有限责任公司", "个人独资企业", "个体工商户" };
     // 执行/采集类：执行已生效决议或锁定规则、只读采集，凭依据即可（全量留痕推送）
     private static readonly HashSet<string> ExecutionOrCollection = new()
     {
@@ -128,7 +131,18 @@ public static class Guard
             if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.company")) > 0)
                 throw new GuardException("DuplicateSetup", "公司已完成设立，设立向导只能执行一次");
             if (d.Payload["accounts"] is JsonArray accs)
+            {
                 foreach (JsonObject a in accs) ValidateIdentity(a);
+                var ctype = (p["company"] as JsonObject)?["type"]?.GetValue<string>() ?? "";
+                if (SoloTypes.Contains(ctype))
+                {
+                    // 独资类：默认身份仅操作员+监事（老板兼股东/董事以操作员身份承载），不得预设其他治理账号
+                    if (accs.Any(a => a!["role"]?.GetValue<string>() is not ("Operator" or "Supervisor")))
+                        throw new GuardException("SoloRoles", "一人有限责任公司/个人独资企业/个体工商户设立时仅设操作员与监事；后续有人投资入股再经决议新增股东身份");
+                    if (accs.Count(a => a!["role"]?.GetValue<string>() == "Operator") != 1)
+                        throw new GuardException("SoloRoles", "独资类主体须且仅须一名授权操作员");
+                }
+            }
             return;
         }
         if (t == "SecurityAlert") return; // 系统告警通道
@@ -162,10 +176,112 @@ public static class Guard
             if (caller.Role is not ("Supervisor" or "Chairman" or "Director" or "Shareholder" or "Operator")) throw new GuardException("RoleDenied", "质询通道仅限治理身份");
             return;
         }
-        if (t is "AccountActivated" or "LoginPasswordReset" or "OpSecretReset" or "LoginPasswordChanged" or "OpSecretChanged")
+        if (t is "AccountActivated" or "LoginPasswordReset" or "OpSecretReset" or "LoginPasswordChanged" or "OpSecretChanged"
+            or "ProfileContactUpdated" or "ProfileIdentityUpdated")
         {
-            // 本人凭据自服务：只能改本人，操作员不可代设/查看他人密码
-            if (Ps("userId") != caller.UserId) throw new GuardException("RoleDenied", "凭据设置/修改仅限本人");
+            // 本人凭据/资料自服务：只能改本人，操作员不可代设/查看他人密码
+            if (Ps("userId") != caller.UserId) throw new GuardException("RoleDenied", "凭据与个人资料设置/修改仅限本人");
+            if (t == "ProfileIdentityUpdated" && Ps("idNumber") != "" && !System.Text.RegularExpressions.Regex.IsMatch(Ps("idNumber"), @"^\d{17}[\dXx]$"))
+                throw new GuardException("InvalidIdentity", "身份证号须为18位（实名核验后更新）");
+            return;
+        }
+        // ---- 操作员交接：发起(操作员+授权依据)→接任者确认→生效时点切换；历史归属不变、不清库、不共用账号 ----
+        if (t == "HandoverStarted")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "仅现任操作员可发起交接");
+            var to = Ps("toUserId");
+            if (to == caller.UserId) throw new GuardException("BadParams", "不能交接给本人");
+            if (to == "")
+            {
+                var su = p["successor"] as JsonObject ?? new JsonObject();
+                ValidateIdentity(su);
+                if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE username=@u", ("u", su["username"]?.GetValue<string>() ?? ""))) > 0)
+                    throw new GuardException("DuplicateAccount", "接任者登录名已存在");
+            }
+            else
+            {
+                var ar = await conn.Rows("SELECT role,status FROM proj.accounts WHERE user_id=@u", ("u", to));
+                if (ar.Count == 0) throw new GuardException("NotFound", "接任者账号不存在");
+                if (Pg.S(ar[0]["role"]) == "Operator") throw new GuardException("BadParams", "接任者已是操作员");
+            }
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "交接须附授权文件/交接清单");
+            if (p["effectiveAt"]?.GetValue<string>() is null or "") throw new GuardException("BadParams", "须确定权限切换生效时点");
+            var ctype = Pg.S(await conn.Scalar("SELECT company_type FROM proj.company WHERE id=1"));
+            if (!SoloTypes.Contains(ctype))
+            {
+                // 多元主体：交接授权须股东会/董事会有效决议（OperatorHandover 类）
+                if (string.IsNullOrEmpty(d.ResolutionNo)) throw new GuardException("NoResolution", "多元主体操作员交接须绑定有效交接决议");
+                var rr = await conn.Rows("SELECT passed,consumed,kind FROM proj.resolutions WHERE resolution_no=@r", ("r", d.ResolutionNo));
+                if (rr.Count == 0 || !(bool)rr[0]["passed"]! || (bool)rr[0]["consumed"]! || Pg.S(rr[0]["kind"]) != "OperatorHandover")
+                    throw new GuardException("ResolutionNotPassed", "交接决议须已通过、未消费且类型为 OperatorHandover");
+            }
+            return;
+        }
+        if (t is "HandoverAccepted" or "HandoverCompleted" or "HandoverCancelled")
+        {
+            var ho = await conn.Rows("SELECT * FROM proj.handovers WHERE handover_id=@h", ("h", Ps("handoverId")));
+            if (ho.Count == 0) throw new GuardException("NotFound", "交接单不存在");
+            var h = ho[0]; var st = Pg.S(h["status"]);
+            if (t == "HandoverCancelled")
+            {
+                if (caller.Role != "Operator" || Pg.S(h["from_user"]) != caller.UserId) throw new GuardException("RoleDenied", "仅发起交接的操作员可撤销");
+                if (st is not ("Pending" or "Accepted")) throw new GuardException("BadState", "交接已完成/已撤销，不可再撤销");
+                return;
+            }
+            if (Pg.S(h["to_user"]) != caller.UserId) throw new GuardException("RoleDenied", "仅接任者本人可确认/完成交接");
+            if (t == "HandoverAccepted")
+            {
+                if (st != "Pending") throw new GuardException("BadState", "交接单状态不允许确认");
+                return;
+            }
+            if (st != "Accepted") throw new GuardException("BadState", "接任者须先确认接任授权");
+            if (DateTimeOffset.UtcNow < new DateTimeOffset(Convert.ToDateTime(h["effective_at"]), TimeSpan.Zero))
+                throw new GuardException("TooEarly", "未到约定的权限切换生效时点");
+            if (caller.Frozen || !caller.Enabled) throw new GuardException("AccountDisabled", "接任者账号须为可用状态");
+            var ctype = Pg.S(await conn.Scalar("SELECT company_type FROM proj.company WHERE id=1"));
+            if (!SoloTypes.Contains(ctype))
+            {
+                var rr = await conn.Rows("SELECT passed FROM proj.resolutions WHERE resolution_no=@r", ("r", Pg.S(h["resolution_no"])));
+                if (rr.Count == 0 || !(bool)rr[0]["passed"]!) throw new GuardException("ResolutionNotPassed", "交接授权决议失效，禁止切换");
+            }
+            return;
+        }
+        // ---- 紧急接管：登记紧急联系人申请→冻结操作员高风险权限与会话→法律材料核验→新任操作员独立账号；不等于数据重置 ----
+        if (t == "EmergencyRequested")
+        {
+            if (caller.UserId != "system") throw new GuardException("RoleDenied", "紧急接管申请经公开通道核验后由系统入链");
+            var ec = Pg.J(await conn.Scalar("SELECT emergency_contact FROM proj.company WHERE id=1"));
+            if (ec["name"]?.GetValue<string>() != Ps("contactName") || ec["phone"]?.GetValue<string>() != Ps("contactPhone"))
+                throw new GuardException("ContactMismatch", "申请人与设立时登记的紧急联系人姓名/联系方式不符");
+            if (ec["canInitiate"]?.GetValue<bool>() != true) throw new GuardException("ContactDenied", "该紧急联系人未被授予发起紧急接管申请的权限");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "须附死亡/失能证明等有权机关认可材料");
+            ValidateIdentity(p["successor"] as JsonObject ?? new JsonObject());
+            return;
+        }
+        if (t == "EmergencyReviewed")
+        {
+            var cs = await conn.Rows("SELECT * FROM proj.emergency_cases WHERE case_id=@c", ("c", Ps("caseId")));
+            if (cs.Count == 0) throw new GuardException("NotFound", "紧急接管案件不存在");
+            if (Pg.S(cs[0]["status"]) != "Pending") throw new GuardException("BadState", "案件已核验/已关闭");
+            if (caller.UserId == "system")
+            {
+                // 无其他在世治理身份时：由登记紧急联系人凭一次性核验令牌提交法律材料（软件只记录核验，不决定继承）
+                if (Ps("reviewToken") != Pg.S(cs[0]["review_token"])) throw new GuardException("TokenInvalid", "核验令牌无效");
+                if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE")) > 0)
+                    throw new GuardException("ReviewChannel", "存在在世治理身份，须由其核验而非联系人令牌");
+            }
+            else if (caller.Role is not ("Chairman" or "Director" or "Shareholder" or "Supervisor"))
+                throw new GuardException("RoleDenied", "紧急接管核验权属治理身份（股东/董事/监事）");
+            if (p["approve"]?.GetValue<bool>() == true && (p["legalRefs"] as JsonArray)?.Count is null or 0)
+                throw new GuardException("NoEvidence", "批准须附继承/授权/登记变更等法律核验材料");
+            return;
+        }
+        if (t == "EmergencyCompleted")
+        {
+            var cs = await conn.Rows("SELECT * FROM proj.emergency_cases WHERE case_id=@c", ("c", Ps("caseId")));
+            if (cs.Count == 0) throw new GuardException("NotFound", "紧急接管案件不存在");
+            if (Pg.S(cs[0]["status"]) != "Approved") throw new GuardException("BadState", "案件须先核验批准");
+            if (Pg.S(cs[0]["successor_user_id"]) != caller.UserId) throw new GuardException("RoleDenied", "仅核验确定的继任者本人可完成接管");
             return;
         }
         if (t == "ResetInvited")
