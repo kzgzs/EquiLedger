@@ -26,6 +26,7 @@ public static class Guard
         "CorrectionRecorded", "PeriodClosed", "EmployeeLeft", "CompanyInfoChanged", "AccountAdded", "InvestmentMade",
         "FixedAssetDisposed", "ProductionOrderCreated",
         "ArchiveEmploymentUpdated", "ArchiveIdentityUpdated", "FormTemplateReviewed",
+        "SealActivated", "SealRevoked", "SealStamped",
         "PurchaseApproved", "PurchasePaymentApproved", "LoanReceived", "LoanRepaid", "TaxReturnFiled",
         "EmployeeShareSubscription", "EmployeeShareGranted", "ReportClosed",
         "EsopGranted", "EsopExercised", "EsopExited", "VirtualDividendDeclared"
@@ -71,6 +72,9 @@ public static class Guard
         ["ArchiveEmploymentUpdated"] = new[] { "General", "HR" },
         ["ArchiveIdentityUpdated"] = new[] { "General", "HR" },
         ["FormTemplateReviewed"] = new[] { "FormTemplate" },
+        ["SealActivated"] = new[] { "Seal" },
+        ["SealRevoked"] = new[] { "Seal" },
+        ["SealStamped"] = new[] { "SealUse" },
         ["ShareSubscription"] = new[] { "CapitalIncrease", "ShareSubscription", "Founding" },
         ["ShareTransfer"] = new[] { "ShareTransfer" },
         ["ShareExit"] = new[] { "ShareExit" },
@@ -115,6 +119,7 @@ public static class Guard
             throw new GuardException("OpSecretRequired", opHash == null ? "重要操作需先在本人的「个人账号」页设置操作密码" : "重要操作需操作密码二次认证（防冒用/胁迫越权）");
         }
         string Ps(string k) => p[k]?.GetValue<string>() ?? "";
+        bool Pb(string k) => p[k]?.GetValue<bool>() ?? false;
         decimal Pd(string k) => ApplyCtx.JsonNum(p[k]);
         static void ValidateIdentity(JsonObject a)
         {
@@ -333,6 +338,79 @@ public static class Guard
         {
             if (caller.Role != "Operator") throw new GuardException("RoleDenied", "模板启用/驳回由操作员凭决议执行");
             // 落入决议通道（kind=FormTemplate 且已通过）
+        }
+        // ---- 1.7.0 统一签署体系：印章登记/启用/停用/撤销/盖章 + 签署留痕 + Passkey 公钥凭据 ----
+        if (t == "SealRegistered")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "印章登记申请由操作员提交（附申请及制作资料/证书依据）");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "印章登记须附申请及制作资料、证书等依据");
+            return;
+        }
+        if (t is "SealActivated" or "SealRevoked")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "印章启用/撤销由操作员凭线上决议执行");
+            // 落入决议通道（kind=Seal 且已通过）
+        }
+        if (t == "SealSuspended")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "印章停用为操作员风控处置");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "停用须附风控依据");
+            return;
+        }
+        if (t == "SealStamped")
+        {
+            var sr = await conn.Rows("SELECT status,authorized_users FROM proj.seals WHERE seal_id=@s", ("s", Ps("sealId")));
+            if (sr.Count == 0) throw new GuardException("NotFound", "印章不存在");
+            if (Pg.S(sr[0]["status"]) != "Active") throw new GuardException("SealNotActive", "印章未启用/已停用/已撤销，禁止盖章");
+            var au = (JsonArray)Pg.J(sr[0]["authorized_users"]);
+            if (caller.Role != "Operator" && !au.Any(x => x?.GetValue<string>() == caller.UserId))
+                throw new GuardException("RoleDenied", "盖章仅限印章授权人员或操作员，且须凭使用审批决议");
+            // 授权人员（含非操作员）凭使用审批决议盖章：决议校验在本分支内完成后早返
+            if (string.IsNullOrEmpty(d.ResolutionNo)) throw new GuardException("NoResolution", "盖章须绑定已通过的印章使用审批决议");
+            var ur = await conn.Rows("SELECT * FROM proj.resolutions WHERE resolution_no=@r", ("r", d.ResolutionNo));
+            if (ur.Count == 0) throw new GuardException("NoResolution", "决议编号不存在");
+            if (!(bool)ur[0]["passed"]!) throw new GuardException("ResolutionNotPassed", "使用审批决议未通过，不得盖章");
+            if ((bool)ur[0]["consumed"]!) throw new GuardException("ResolutionConsumed", "使用审批决议已消费，不得重复盖章");
+            if (Pg.S(ur[0]["kind"]) != "SealUse") throw new GuardException("ResolutionKind", "盖章须凭 SealUse 类使用审批决议");
+            CompareConsistency((JsonObject)Pg.J(ur[0]["params"]), p, "");
+            return;
+        }
+        if (t == "SignatureRecorded")
+        {
+            var m = Ps("method");
+            var sigEvCount = (d.Evidence as JsonArray)?.Count ?? 0;
+            switch (m)
+            {
+                case "InternalConfirm":
+                    if (!Pb("opVerified")) throw new GuardException("OpSecretRequired", "普通内部确认须操作密码二次认证");
+                    break;
+                case "Handwrite":
+                    if (Ps("signatureHash") == "" || sigEvCount == 0) throw new GuardException("NoEvidence", "手写签名须附签名图依据");
+                    break;
+                case "PrintImage":
+                    if (!Pb("consent")) throw new GuardException("ConsentRequired", "指印图像属生物识别敏感个人信息：须明确告知用途并取得单独同意后方可采集");
+                    if (sigEvCount == 0) throw new GuardException("NoEvidence", "数字指印须附指印图像依据");
+                    break;
+                case "PaperPrint":
+                    if (sigEvCount == 0) throw new GuardException("NoEvidence", "纸面手印须附拍照/扫描归档依据");
+                    break;
+                case "LocalBio":
+                    if (!Pb("bioVerified")) throw new GuardException("BioVerifyRequired", "本地生物验证须先经 Passkey 断言服务端验签通过");
+                    break;
+                case "ReliableESign":
+                    if (Ps("certRef") == "") throw new GuardException("CertRequired", "正式电子签名须关联具备资质的第三方认证服务证书（接口预留，当前仅证书留痕）");
+                    break;
+                case "CompanySeal":
+                    throw new GuardException("RoleDenied", "公司电子盖章须走印章使用审批流程（SealStamped），不得直接留痕");
+                default:
+                    throw new GuardException("UnknownType", "未知签署方式");
+            }
+            return;
+        }
+        if (t is "PasskeyRegistered" or "PasskeyRemoved")
+        {
+            if (Ps("userId") != "" && Ps("userId") != caller.UserId) throw new GuardException("RoleDenied", "Passkey 凭据仅限本人管理");
+            return;
         }
         if (t == "ResetInvited")
         {

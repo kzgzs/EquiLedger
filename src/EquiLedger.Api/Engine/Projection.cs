@@ -193,6 +193,14 @@ public static partial class Projection
             case "ArchiveEmploymentUpdated": await ArchiveEmploymentUpdated(c); break;
             case "FormTemplateSubmitted": await FormTemplateSubmitted(c); break;
             case "FormTemplateReviewed": await FormTemplateReviewed(c); break;
+            case "SealRegistered": await SealRegistered(c); break;
+            case "SealActivated": await SealActivated(c); break;
+            case "SealSuspended": await SealSuspended(c); break;
+            case "SealRevoked": await SealRevoked(c); break;
+            case "SealStamped": await SealStamped(c); break;
+            case "SignatureRecorded": await SignatureRecorded(c); break;
+            case "PasskeyRegistered": await PasskeyRegistered(c); break;
+            case "PasskeyRemoved": await PasskeyRemoved(c); break;
             case "RelationDeclared": await RelationDeclared(c); break;
             case "ResolutionProposed": await ResolutionProposed(c); break;
             case "ResolutionVoted": await ResolutionVoted(c); break;

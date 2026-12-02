@@ -688,3 +688,48 @@ SELECT 'AR' || substring(replace(em.source_event_id::text,'-','') from 1 for 10)
        COALESCE(em.profile->>'department','待定'), em.hire_date, em.profile->>'idNumber',
        (SELECT occurred_at FROM events.event_log e WHERE e.event_id=em.source_event_id), em.source_event_id
 FROM proj.employees em WHERE NOT EXISTS (SELECT 1 FROM proj.archives x WHERE x.employee_id=em.employee_id);
+-- 1.7.0 统一签署体系：印章登记/使用审批/盖章记录 + 签署档案 + Passkey 公钥凭据（不存原始生物特征）
+CREATE TABLE IF NOT EXISTS proj.seals (
+    seal_id TEXT PRIMARY KEY, name TEXT NOT NULL,
+    kind TEXT NOT NULL,                  -- Legal/Contract/Finance/Business/Personal
+    image_hash TEXT,                     -- 印模图像哈希（仅留痕，非合规电子印章本体）
+    cert_issuer TEXT, cert_serial TEXT, cert_valid_from DATE, cert_valid_to DATE, cert_hash TEXT,
+    scope TEXT, restrictions TEXT, authorized_users JSONB NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'Pending', -- Pending/Active/Suspended/Revoked
+    resolution_no TEXT, suspended_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ, revoke_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proj.seal_usages (
+    usage_id TEXT PRIMARY KEY, seal_id TEXT NOT NULL,
+    doc_ref TEXT, doc_hash TEXT, doc_version TEXT, purpose TEXT,
+    user_id TEXT NOT NULL, approval_resolution_no TEXT,
+    seal_image_hash TEXT, cert_serial TEXT,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proj.sign_records (
+    sign_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role_at_sign TEXT,
+    doc_type TEXT, doc_ref TEXT, doc_version TEXT, doc_hash TEXT,
+    method TEXT NOT NULL,                -- InternalConfirm/Handwrite/PrintImage/PaperPrint/LocalBio/ReliableESign/CompanySeal
+    opinion TEXT, signature_hash TEXT, cert_ref TEXT,
+    consent BOOLEAN NOT NULL DEFAULT FALSE, credential_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proj.passkey_credentials (
+    credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+    public_key TEXT NOT NULL,            -- 仅存 P-256 公钥(x||y base64)，绝不存指纹/生物模板
+    sign_count BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON proj.seals TO equi_app;
+GRANT SELECT, INSERT, UPDATE ON proj.seal_usages TO equi_app;
+GRANT SELECT, INSERT, UPDATE ON proj.sign_records TO equi_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON proj.passkey_credentials TO equi_app;
+-- 历史库幂等补档：1.6.0 起表决赞成签名补签署档案（与重放规则逐字一致：sign_id/created_at 同源事件）
+INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,method,opinion,signature_hash,consent,created_at,source_event_id)
+SELECT 'SG' || substring(replace(e.event_id::text,'-','') from 1 for 10) || e.actor_id, e.actor_id, e.payload->>'role',
+       'Resolution', e.payload->>'resolutionNo', r.source_event_id::text, 'Handwrite',
+       CASE WHEN e.payload->>'abstain'='true' THEN 'Abstain' WHEN e.payload->>'approve'='true' THEN 'Approve' ELSE 'Reject' END,
+       e.payload->>'signatureHash', FALSE, e.occurred_at, e.event_id
+FROM events.event_log e JOIN proj.resolutions r ON r.resolution_no = e.payload->>'resolutionNo'
+WHERE e.event_type='ResolutionVoted' AND COALESCE(e.payload->>'signatureHash','') <> ''
+  AND NOT EXISTS (SELECT 1 FROM proj.sign_records s WHERE s.sign_id = 'SG' || substring(replace(e.event_id::text,'-','') from 1 for 10) || e.actor_id);

@@ -1483,5 +1483,211 @@ public static class Endpoints
             try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
+
+        // ---------- 1.7.0 统一签署体系：印章与电子签章管理 + 签署档案 + Passkey 本地生物验证 ----------
+        app.MapGet("/api/seals", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT * FROM proj.seals ORDER BY created_at LIMIT 200")));
+        });
+        app.MapPost("/api/seal/register", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("印章登记申请由操作员提交");
+            var draft = new EventStore.Draft("SealRegistered", c.UserId, null,
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject()));
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, sealId = "SL" + e.EventId.ToString("N")[..10], resolutionNo = "RES-SEAL-" + e.EventId.ToString("N")[..10] }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/seal/activate", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("印章启用由操作员凭决议执行");
+            var draft = new EventStore.Draft("SealActivated", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()),
+                new JsonObject { ["sealId"] = body["sealId"]?.GetValue<string>() ?? "", ["name"] = body["name"]?.GetValue<string>() ?? "", ["kind"] = body["kind"]?.GetValue<string>() ?? "" });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/seal/suspend", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("印章停用为操作员风控处置");
+            var draft = new EventStore.Draft("SealSuspended", c.UserId, null,
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject()));
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/seal/revoke", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("印章撤销由操作员凭决议执行");
+            var draft = new EventStore.Draft("SealRevoked", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()),
+                new JsonObject { ["sealId"] = body["sealId"]?.GetValue<string>() ?? "", ["name"] = body["name"]?.GetValue<string>() ?? "", ["kind"] = body["kind"]?.GetValue<string>() ?? "", ["reason"] = body["reason"]?.GetValue<string>() ?? "" });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/seal/stamp", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
+            payload["role"] = c.Role;
+            var draft = new EventStore.Draft("SealStamped", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), payload);
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, usageId = "SU" + e.EventId.ToString("N")[..10] }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/seal/usages", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = c.Role is "Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor"
+                ? await conn.Rows("SELECT * FROM proj.seal_usages ORDER BY created_at DESC LIMIT 300")
+                : await conn.Rows("SELECT * FROM proj.seal_usages WHERE user_id=@u ORDER BY created_at DESC LIMIT 100", ("u", c.UserId));
+            return Results.Json(JRows(rows));
+        });
+        app.MapPost("/api/sign", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
+            payload["role"] = c.Role;
+            if (payload["method"]?.GetValue<string>() == "InternalConfirm")
+            {
+                await using var oc = db.App();
+                var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+                if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+                if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：内部确认二次认证未通过");
+                payload["opVerified"] = true;
+            }
+            var draft = new EventStore.Draft("SignatureRecorded", c.UserId, null,
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), payload);
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, signId = "SG" + e.EventId.ToString("N")[..10] + c.UserId }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/signs", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = c.Role is "Operator" or "Supervisor"
+                ? await conn.Rows("SELECT * FROM proj.sign_records ORDER BY created_at DESC LIMIT 300")
+                : await conn.Rows("SELECT * FROM proj.sign_records WHERE user_id=@u ORDER BY created_at DESC LIMIT 100", ("u", c.UserId));
+            return Results.Json(JRows(rows));
+        });
+        app.MapGet("/api/sign/verify", async (string hash, HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = await conn.Rows("SELECT sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,created_at FROM proj.sign_records WHERE signature_hash=@h OR doc_hash=@h ORDER BY created_at DESC LIMIT 20", ("h", hash));
+            return Results.Json(new { ok = rows.Count > 0, records = JRows(rows) });
+        });
+        app.MapPost("/api/session/verify", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var pwd = await conn.Scalar("SELECT pwd_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+            if (pwd == null || !Crypto.VerifyPassword(body["password"]?.GetValue<string>() ?? "", pwd)) return Deny("登录密码核验未通过：签署前须本人再次验证身份");
+            return Results.Json(new { ok = true });
+        });
+        app.MapGet("/api/passkeys", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT credential_id,sign_count,created_at FROM proj.passkey_credentials WHERE user_id=@u", ("u", c.UserId))));
+        });
+        app.MapGet("/api/passkey/register-options", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var (key, ch) = WebAuthn.NewChallenge(c.UserId);
+            return Results.Json(new
+            {
+                challengeKey = key,
+                publicKey = new
+                {
+                    challenge = ch,
+                    rp = new { name = "玄铁栈道 EquiLedger", id = req.Host.Host },
+                    user = new { id = WebAuthn.B64Url(System.Text.Encoding.UTF8.GetBytes(c.UserId)), name = c.UserId, displayName = c.UserId },
+                    pubKeyCredParams = new[] { new { type = "public-key", alg = -7 } },
+                    authenticatorSelection = new { authenticatorAttachment = "platform", userVerification = "required", residentKey = "preferred" },
+                    attestation = "none",
+                    timeout = 60000
+                }
+            });
+        });
+        app.MapPost("/api/passkey/register", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            try
+            {
+                var chKey = body["challengeKey"]?.GetValue<string>() ?? "";
+                var cd = WebAuthn.FromB64Url(body["clientDataJSON"]?.GetValue<string>() ?? "");
+                var cdj = (JsonObject)System.Text.Json.Nodes.JsonNode.Parse(System.Text.Encoding.UTF8.GetString(cd))!;
+                if (!WebAuthn.TakeChallenge(chKey, cdj["challenge"]?.GetValue<string>() ?? "", c.UserId)) return Deny("challenge 失效或不符");
+                var (credId, pub) = WebAuthn.ParseRegistration(WebAuthn.FromB64Url(body["attestationObject"]?.GetValue<string>() ?? ""), cd, cdj["challenge"]?.GetValue<string>() ?? "", $"{req.Scheme}://{req.Host}", req.Host.Host);
+                var draft = new EventStore.Draft("PasskeyRegistered", c.UserId, null, new JsonArray(),
+                    new JsonObject { ["credentialId"] = credId, ["publicKey"] = pub, ["userId"] = c.UserId });
+                await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft);
+                return Results.Json(new { ok = true, credentialId = credId });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+            catch (Exception ex) { return Results.Json(new { error = "Passkey 注册解析失败：" + ex.Message }, statusCode: 400); }
+        });
+        app.MapGet("/api/passkey/auth-options", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var ids = (await conn.Rows("SELECT credential_id FROM proj.passkey_credentials WHERE user_id=@u", ("u", c.UserId))).Select(r => Pg.S(r["credential_id"])).ToArray();
+            if (ids.Length == 0) return Results.Json(new { error = "尚未登记 Passkey：请先在本机登记（系统指纹/面容）" }, statusCode: 400);
+            var (key, ch) = WebAuthn.NewChallenge(c.UserId);
+            return Results.Json(new { challengeKey = key, publicKey = new { challenge = ch, rpId = req.Host.Host, allowCredentials = ids.Select(i => new { type = "public-key", id = i }), userVerification = "required", timeout = 60000 } });
+        });
+        app.MapPost("/api/sign/localbio", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            try
+            {
+                var credId = body["credentialId"]?.GetValue<string>() ?? "";
+                await using var conn = db.App();
+                var cr = await conn.Rows("SELECT public_key FROM proj.passkey_credentials WHERE credential_id=@c AND user_id=@u", ("c", credId), ("u", c.UserId));
+                if (cr.Count == 0) return Deny("Passkey 凭据不存在或非本人");
+                var cd = WebAuthn.FromB64Url(body["clientDataJSON"]?.GetValue<string>() ?? "");
+                var cdj = (JsonObject)System.Text.Json.Nodes.JsonNode.Parse(System.Text.Encoding.UTF8.GetString(cd))!;
+                var ch = cdj["challenge"]?.GetValue<string>() ?? "";
+                if (!WebAuthn.TakeChallenge(body["challengeKey"]?.GetValue<string>() ?? "", ch, c.UserId)) return Deny("challenge 失效或不符");
+                var ok = WebAuthn.VerifyAssertion(WebAuthn.FromB64Url(body["authenticatorData"]?.GetValue<string>() ?? ""), cd,
+                    WebAuthn.FromB64Url(body["signature"]?.GetValue<string>() ?? ""), Pg.S(cr[0]["public_key"]), ch, $"{req.Scheme}://{req.Host}", req.Host.Host);
+                if (!ok) return Deny("本地生物验证断言验签未通过");
+                var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
+                payload["method"] = "LocalBio"; payload["bioVerified"] = true; payload["credentialId"] = credId; payload["role"] = c.Role;
+                var draft = new EventStore.Draft("SignatureRecorded", c.UserId, null,
+                    (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), payload);
+                await Guard.Validate(conn, draft, c); var e = await store.Append(draft);
+                return Results.Json(new { ok = true, signId = "SG" + e.EventId.ToString("N")[..10] + c.UserId });
+            }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+            catch (Exception ex) { return Results.Json(new { error = "本地生物验证失败：" + ex.Message }, statusCode: 400); }
+        });
+        app.MapPost("/api/passkey/remove", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var draft = new EventStore.Draft("PasskeyRemoved", c.UserId, null, new JsonArray(),
+                new JsonObject { ["credentialId"] = body["credentialId"]?.GetValue<string>() ?? "", ["userId"] = c.UserId });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
     }
 }

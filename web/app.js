@@ -74,6 +74,8 @@ const EVENT_CN = {
   EmergencyRequested: '紧急接管申请', EmergencyReviewed: '紧急接管核验', EmergencyCompleted: '紧急接管完成', EmergencyContactUpdated: '紧急联系人变更',
   ArchiveCreated: '人员档案建档', ArchiveContactUpdated: '档案联系方式更新', ArchiveIdentityUpdated: '档案实名相片更新', ArchiveEmploymentUpdated: '档案雇佣信息变更',
   FormTemplateSubmitted: '事件表格模板提交', FormTemplateReviewed: '事件表格模板决议启用',
+  SealRegistered: '电子印章登记申请', SealActivated: '电子印章决议启用', SealSuspended: '电子印章停用', SealRevoked: '电子印章撤销',
+  SealStamped: '电子盖章留痕', SignatureRecorded: '统一签署留痕', PasskeyRegistered: 'Passkey凭据登记', PasskeyRemoved: 'Passkey凭据移除',
   EvidenceUploaded: '依据上传', SecurityAlert: '安全告警', AccountStatusChanged: '账号启停', LegalEntryAdded: '法务库新增条目',
   AccountActivated: '账号本人激活', LoginPasswordReset: '登录密码重置', OpSecretReset: '操作密码重置', LoginPasswordChanged: '登录密码修改', OpSecretChanged: '操作密码设置/修改', ResetInvited: '重置/激活邀请', ResolutionComment: '议案质询/意见'
 };
@@ -163,17 +165,17 @@ const NAV_PRIMARY = [
   ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['archives', '档案管理'], ['ip', '知识产权'], ['admin', '行政办公']]],
   ['law', '法律监督', [['legal', '法务库'], ['report', '举报处理']]],
   ['auto', '数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
-  ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
+  ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据'], ['seals', '印章与电子签章']]],
 ];
 const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
 // 角色可见菜单：治理身份只浏览+表决，不做日常操作；操作员全量；IT管理员仅账号安全
 const ROLE_TABS = {
   Admin: ['account', 'syssec'],
-  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report'],
-  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report'],
-  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal'],
-  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics'],
-  Employee: ['dash', 'account', 'quick'],
+  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals'],
+  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals'],
+  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal', 'seals'],
+  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics', 'seals'],
+  Employee: ['dash', 'account', 'quick', 'seals'],
   FormerOperator: ['dash', 'account', 'quick', 'events', 'res', 'audit']
 };
 const visibleTabs = () => { const lim = ROLE_TABS[ME?.role]; return lim ? TABS.filter(t => lim.includes(t[0])) : TABS; };
@@ -584,7 +586,8 @@ const RENDER = {
     <div id="arCreateBox"></div>
     ${table([['archive_id', '档案号'], ['name', '姓名'], ['emp_no', '编号'], ['subject_type', '类别'], ['department', '部门'], ['position', '职位'], ['hire_date', '入职'], ['leave_date', '离职'], ['status', '状态'], ['op', '操作']], rows,
       { subject_type: v => v === 'Account' ? '账号持有人' : '员工', status: v => tag(v, { Active: 'ok', Archived: 'dim' }), op: (v, r) => `<button class="ghost" onclick="openArchive('${esc(r.archive_id)}')">查看</button>` })}`;
-  }
+  },
+  async seals() { $('tabBody').innerHTML = await renderSeals(); }
 };
 
 async function searchLegal(all) {
@@ -613,10 +616,10 @@ function closeModal() { $('modal').style.display = 'none'; }
 async function vote() {
   try {
     const v = $('voteApprove').value;
-    const payload = { resolutionNo: $('voteNo').value, approve: v === 'true', abstain: v === 'abstain' };
+    const payload = { resolutionNo: $('voteNo').value, approve: v === 'true', abstain: v === 'abstain', role: ME.role };
     if (ME.partyId) payload.partyId = ME.partyId;
     let evidence = [];
-    if (v === 'true') { const sig = await signPad(); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    if (v === 'true') { const sig = await signPad({ doc: '决议 ' + $('voteNo').value, opinion: '赞成' }); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
     const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     $('voteMsg').className = 'msg ok'; $('voteMsg').textContent = '表决已入链：' + j.hash;
     openTab('res');
@@ -630,11 +633,14 @@ async function commentRes() {
   } catch (e) { $('rcMsg').className = 'msg err'; $('rcMsg').textContent = e.message; }
 }
 const BODY_CN = { Shareholders: '股东会', Board: '董事会', Supervisory: '监事会' };
+const ROLE_CN = { Operator: '授权操作员', Chairman: '董事长', Director: '董事', Shareholder: '股东', Supervisor: '监事', Admin: 'IT管理员', Employee: '员工', FormerOperator: '原操作员' };
+const SEAL_KIND_CN = { Legal: '公司法定名称章', Contract: '合同专用章', Finance: '财务专用章', Business: '其他业务印章', Personal: '个人名章' };
+const SIGN_METHOD_CN = { InternalConfirm: '普通内部确认', Handwrite: '手机手写签名', PrintImage: '数字指印', PaperPrint: '真实纸面手印', LocalBio: '手机本地生物验证(Passkey)', ReliableESign: '正式电子签名(认证服务)', CompanySeal: '公司电子盖章' };
 async function quickVote(no, approve) {
   try {
-    const payload = { resolutionNo: no, partyId: ME.partyId, approve };
+    const payload = { resolutionNo: no, partyId: ME.partyId, approve, role: ME.role };
     let evidence = [];
-    if (approve) { const sig = await signPad(); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    if (approve) { const sig = await signPad({ doc: '决议 ' + no, opinion: '赞成' }); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
     const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     alert('表决已入链：' + j.hash.slice(0, 16) + '…');
     openTab(curTab);
@@ -1015,6 +1021,14 @@ async function submitSponsor() {
 const TEMPLATES = {
   ResolutionRecorded: { resolutionNo: 'RES-2026-001', title: '事项', kind: 'Bonus', params: { employeeId: 'e1', amount: 2000 }, votes: [{ partyId: 'alice', approve: true }], passed: true },
   ResolutionProposed: { resolutionNo: 'RES-2026-002', title: '议案', kind: 'PayrollChange', body: 'Shareholders', params: { subjectParty: 'alice' } },
+  SealRegistered: { name: '公司法定名称章', kind: 'Legal', imageHash: '印模图像哈希', certIssuer: '证书颁发机构', certSerial: '证书序列号', certValidFrom: '2026-01-01', certValidTo: '2029-01-01', certHash: '证书文件哈希', scope: '使用范围', restrictions: '使用限制', authorizedUsers: ['op'] },
+  SealActivated: { sealId: 'SL…', name: '印章名称', kind: 'Legal' },
+  SealSuspended: { sealId: 'SL…', reason: '停用原因' },
+  SealRevoked: { sealId: 'SL…', name: '印章名称', kind: 'Legal', reason: '撤销原因' },
+  SealStamped: { sealId: 'SL…', docRef: '文件编号', docHash: '文件哈希', docVersion: '文件版本', purpose: '用印用途' },
+  SignatureRecorded: { docType: 'Contract', docRef: '文件编号', docVersion: '版本', docHash: '文件哈希', method: 'Handwrite', opinion: 'Approve', signatureHash: '签名哈希', certRef: '', consent: false },
+  PasskeyRegistered: { credentialId: '凭据ID', publicKey: '公钥', userId: '本人' },
+  PasskeyRemoved: { credentialId: '凭据ID', userId: '本人' },
   ResolutionComment: { resolutionNo: 'RES-2026-002', comment: '质询或意见内容', role: 'Supervisor' },
   CapitalPaidIn: { partyId: 'alice', amount: 600000, premium: 0 },
   RevenueRecorded: { amount: 1000000, customer: '客户X' },
@@ -1854,13 +1868,22 @@ async function arCreate() {
     openTab('archives');
   } catch (e) { $('acCreateMsg').className = 'msg err'; $('acCreateMsg').textContent = e.message; }
 }
-// 线上手写签名：canvas 手写 → PNG 哈希入链（原件存依据库）
-function signPad() {
+// 线上手写签名（1.7.0 签署确认面板）：文件/签署人/签署身份/意见 + 手写区 + 本人再次验证 + 确认签署；签名图哈希入链、原件存依据库
+function signPad(opts) {
+  opts = opts || {};
   return new Promise(resolve => {
-    $('modalTitle').textContent = '线上手写签名（赞成决议时签署）';
-    $('modalBody').innerHTML = `<p class="hint">请在下方区域手写签名（鼠标/触屏）。签名图哈希入链、原件存依据库；可跳过。</p>
+    $('modalTitle').textContent = '请确认并签署文件';
+    $('modalBody').innerHTML = `<div class="card">
+    <p><b>文件：</b>${esc(opts.doc || '未命名文件')}</p>
+    <p><b>签署人：</b>${esc(ME.userId)}</p>
+    <p><b>签署身份：</b>${esc(ROLE_CN[ME.role] || ME.role)}</p>
+    <p><b>表决意见：</b>${esc(opts.opinion || '确认')}</p>
+    <p class="hint">请在下方区域手写签名（手指/触控笔/鼠标）。签署完成后，系统将签名与该用户、签署身份、文件版本及签署时间关联起来。</p>
     <canvas id="sigCanvas" width="560" height="180" style="border:1px solid var(--line);background:#fff;touch-action:none;max-width:100%"></canvas>
-    <div class="row"><button class="ghost" onclick="sigClear()">重写</button><button onclick="sigDone()">签署并继续</button><button class="ghost" onclick="sigSkip()">跳过签名</button></div>`;
+    <div class="row"><button class="ghost" onclick="sigClear()">清除后重新签署</button></div>
+    <p class="hint">签署前需要本人再次验证身份</p>
+    <div class="row"><input id="sigPwd" type="password" placeholder="登录密码（本人再次验证）"><button onclick="sigDone()">确认签署</button><button class="ghost" onclick="sigSkip()">跳过签名</button></div>
+    <p id="sigMsg" class="msg"></p></div>`;
     $('modal').style.display = 'flex';
     const cv = $('sigCanvas'); const ctx = cv.getContext('2d'); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#111';
     let drawing = false, used = false;
@@ -1873,11 +1896,13 @@ function signPad() {
     window.sigClear = () => { ctx.clearRect(0, 0, cv.width, cv.height); used = false; };
     window.sigSkip = () => { closeModal(); resolve(null); };
     window.sigDone = async () => {
-      if (!used) { alert('请先手写签名'); return; }
+      if (!used) { $('sigMsg').className = 'msg err'; $('sigMsg').textContent = '请先手写签名'; return; }
+      try { await api('/api/session/verify', 'POST', { password: $('sigPwd').value }); }
+      catch (e) { $('sigMsg').className = 'msg err'; $('sigMsg').textContent = e.message; return; }
       const blob = await new Promise(r2 => cv.toBlob(r2, 'image/png'));
       const fd = new FormData(); fd.append('file', blob, 'signature.png');
       const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
-      const j = await r.json(); if (!r.ok) { alert(j.error); return; }
+      const j = await r.json(); if (!r.ok) { $('sigMsg').className = 'msg err'; $('sigMsg').textContent = j.error; return; }
       closeModal(); resolve({ name: '线上手写签名', hash: j.hash });
     };
   });
@@ -1936,3 +1961,212 @@ function renderEvTpl() {
   const fs = t ? (typeof t.fields === 'string' ? JSON.parse(t.fields) : t.fields) : [];
   $('evTplFields').innerHTML = fs.map(f => `<div class="row"><b style="min-width:110px">${esc(f.label)}</b><input data-p="templateFields.${esc(f.key)}" data-t="${f.type === 'num' ? 'num' : 'str'}" style="flex:1"></div>`).join('');
 }
+// ---------- 1.7.0 印章与电子签章管理 + 统一签署体系 ----------
+const SIGN_MATRIX = [
+  ['普通内部确认', '账号验证＋操作确认（操作密码二次认证）', '已实现'],
+  ['手机手写签名', '手指或触控笔书写，签署确认面板＋本人再次验证', '已实现'],
+  ['数字指印', '指印图像采集或上传（单独同意＋用途告知＋严格保护）', '已实现'],
+  ['真实纸面手印', '纸面按印后拍照或扫描归档', '已实现'],
+  ['手机指纹验证', '调用设备本地生物识别认证（WebAuthn/Passkey，仅存公钥）', '已实现'],
+  ['正式电子签名', '可靠电子签名及认证服务（第三方CA接口预留＋证书留痕）', '服务预留'],
+  ['公司电子盖章', '合规电子印章服务（印章登记/证书/授权/使用审批/盖章留痕；第三方合规服务接口预留）', '流程已实现·合规服务预留'],
+  ['多人联合签署', '每人独立登录、独立签署和留痕（决议逐人表决＋签署档案）', '已实现']
+];
+async function renderSeals() {
+  const ss = await api('/api/seals');
+  const us = await api('/api/seal/usages');
+  const my = await api('/api/signs');
+  const pks = await api('/api/passkeys');
+  const isOp = ME.role === 'Operator';
+  let h = `<h2>印章与电子签章管理（统一签署体系）</h2>
+  <p class="hint">电子印章不是上传一张红色公章图片随意贴到PDF：本系统印章须登记申请及制作资料、证书与有效期、授权人员、使用范围与限制，启用与撤销经线上决议，每次盖章凭使用审批决议留痕并可查验。<b>具备法律效力的可靠电子签名/合规电子印章须接入依法设立的第三方认证/印章服务（接口预留）；当前系统提供哈希链存证、证书留痕与签署档案，属存证级而非替代合规服务。</b></p>
+  <p class="hint"><b>生物识别隐私：</b>指纹/面容属敏感个人信息。手机指纹验证优先使用操作系统本地生物识别或 Passkey，生物特征全程留在设备安全区，系统仅存公钥与断言验签结果，不收集/不保存原始指纹模板。确需采集指印图像的，须明确告知用途并取得单独同意（签署时勾选），图像哈希入链、原件受限访问。</p>
+  <div class="panel"><h3>签署类型对应表</h3>${table([['t', '签署类型'], ['w', 'EquiLedger 实现方式'], ['s', '状态']], SIGN_MATRIX.map(r => ({ t: r[0], w: r[1], s: r[2] })), { s: v => tag(v, { '已实现': 'ok', '服务预留': 'warn', '流程已实现·合规服务预留': 'warn' }) })}</div>
+  <div class="panel"><h3>印章登记簿</h3>${ss.length ? table([['seal_id', '印章号'], ['name', '名称'], ['kind', '类别'], ['status', '状态'], ['cert_issuer', '证书机构'], ['cert_serial', '证书序列号'], ['valid', '有效期'], ['au', '授权人员'], ['scope', '使用范围/限制'], ['op', '操作']], ss.map(s => ({ ...s, valid: (s.cert_valid_from || '') + ' ~ ' + (s.cert_valid_to || ''), au: (typeof s.authorized_users === 'string' ? JSON.parse(s.authorized_users || '[]') : s.authorized_users || []).join('、'), scope: (s.scope || '') + ' / ' + (s.restrictions || '') })),
+    { kind: v => SEAL_KIND_CN[v] || v, status: v => tag(v, { Pending: 'warn', Active: 'ok', Suspended: 'warn', Revoked: 'dim' }), op: (v, r) => isOp ? (r.status === 'Pending' ? `<button class="ghost" onclick="sealActivate('${esc(r.seal_id)}','${esc(r.resolution_no)}','${esc(r.name)}','${esc(r.kind)}')">决议通过后启用</button>` : '') + (r.status === 'Active' ? `<button class="ghost" onclick="sealSuspend('${esc(r.seal_id)}')">停用</button><button class="ghost" onclick="sealRevokePropose('${esc(r.seal_id)}','${esc(r.name)}','${esc(r.kind)}')">发起撤销决议</button>` : '') + (r.status === 'Suspended' ? `<button class="ghost" onclick="sealRevokePropose('${esc(r.seal_id)}','${esc(r.name)}','${esc(r.kind)}')">发起撤销决议</button>` : '') : '' }) : '<p class="hint">暂无印章登记。</p>'}</div>`;
+  if (isOp) h += `<div class="card"><h4>印章登记申请（自动发起股东会决议·通过方可启用）</h4><div class="grid2">
+    <div><label>印章名称</label><input id="slName" placeholder="如：XX公司合同专用章"></div>
+    <div><label>类别</label><select id="slKind">${Object.keys(SEAL_KIND_CN).map(k => `<option value="${k}">${SEAL_KIND_CN[k]}</option>`).join('')}</select></div>
+    <div><label>证书颁发机构</label><input id="slIssuer" placeholder="依法设立的电子认证服务机构"></div>
+    <div><label>证书序列号</label><input id="slSerial"></div>
+    <div><label>证书有效期起</label><input id="slVf" type="date"></div>
+    <div><label>证书有效期止</label><input id="slVt" type="date"></div>
+    <div><label>使用范围</label><input id="slScope" placeholder="如：仅限本公司合同签署"></div>
+    <div><label>使用限制</label><input id="slRestr" placeholder="如：单笔金额上限/禁止对外担保"></div>
+    <div><label>授权人员（用户名逗号分隔）</label><input id="slAu" placeholder="op,zhang"></div>
+    <div><label>印模图像（仅留痕）</label><input type="file" id="slImg" accept="image/*"></div>
+    <div><label>证书文件</label><input type="file" id="slCert"></div>
+    <div><label>申请及制作资料</label><input type="file" id="slDoc"></div></div>
+    <button onclick="sealRegister()">提交登记并发起决议</button><p id="slMsg" class="msg"></p></div>
+  <div class="card"><h4>印章使用审批与盖章（授权人员）</h4><div class="grid2">
+    <div><label>印章</label><select id="suSeal">${ss.filter(s => s.status === 'Active').map(s => `<option value="${esc(s.seal_id)}">${esc(s.name)}</option>`).join('')}</select></div>
+    <div><label>文件编号</label><input id="suRef" placeholder="如：CT-2026-001"></div>
+    <div><label>文件版本</label><input id="suVer" placeholder="如：v1"></div>
+    <div><label>用印用途</label><input id="suPurpose"></div>
+    <div><label>待盖章文件（哈希入链）</label><input type="file" id="suDoc"></div>
+    <div><label>使用审批决议号（通过后）</label><input id="suRes" placeholder="RES-…"></div></div>
+    <div class="row"><button class="ghost" onclick="sealUsePropose()">发起使用审批决议</button><button onclick="sealStamp()">凭决议盖章留痕</button></div><p id="suMsg" class="msg"></p></div>`;
+  h += `<div class="panel"><h3>电子盖章记录</h3>${us.length ? table([['usage_id', '盖章号'], ['seal_id', '印章'], ['doc_ref', '文件'], ['doc_hash', '文件哈希'], ['user_id', '盖章人'], ['approval_resolution_no', '审批决议'], ['cert_serial', '证书序列号'], ['created_at', '时间']], us) : '<p class="hint">暂无盖章记录。</p>'}</div>
+  <div class="panel"><h3>统一签署（本人独立签署留痕）</h3><div class="grid2">
+    <div><label>文件类型</label><select id="sgType"><option value="Contract">合同</option><option value="Resolution">决议</option><option value="Archive">档案</option><option value="Other">其他文件</option></select></div>
+    <div><label>文件编号</label><input id="sgRef"></div>
+    <div><label>文件版本</label><input id="sgVer" placeholder="如：v1"></div>
+    <div><label>签署方式</label><select id="sgMethod" onchange="sgMethodHint()">${Object.keys(SIGN_METHOD_CN).filter(m => m !== 'CompanySeal').map(m => `<option value="${m}">${SIGN_METHOD_CN[m]}</option>`).join('')}</select></div>
+    <div><label>待签署文件（哈希=文件版本锚）</label><input type="file" id="sgDoc"></div>
+    <div><label>指印/手印图像（数字指印/纸面手印）</label><input type="file" id="sgPrint" accept="image/*"></div>
+    <div><label>认证服务证书参考（正式电子签名）</label><input id="sgCert" placeholder="第三方CA证书序列号"></div>
+    <div><label>操作密码（普通内部确认）</label><input id="sgOp" type="password"></div></div>
+    <p id="sgConsentBox" class="hint" style="display:none"><label><input type="checkbox" id="sgConsent"> 我已被告知：指印图像属生物识别敏感个人信息，仅用于本次签署留痕与查验，哈希入链、原件受限访问；我单独同意采集。</label></p>
+    <p class="hint" id="sgHint"></p>
+    <div class="row"><button onclick="sgSubmit()">签署并留痕</button><button class="ghost" onclick="pkRegister()">登记本机Passkey</button><button class="ghost" onclick="sgLocalBio()">Passkey本地生物验证签署</button></div>
+    <p id="sgMsg" class="msg"></p>
+    <p class="hint">我的Passkey：${pks.length ? pks.map(p => esc(p.credential_id.slice(0, 12)) + '… <button class="ghost" onclick="pkRemove(\'' + esc(p.credential_id) + '\')">移除</button>').join(' ') : '未登记（登记后可以用系统指纹/面容完成本人验证签署）'}</p></div>
+  <div class="panel"><h3>签章验证及历史文件查验</h3><div class="row"><input id="svHash" placeholder="输入签名哈希或文件哈希" style="flex:1"><button onclick="signVerify()">查验</button></div><div id="svOut"></div></div>
+  <div class="panel"><h3>我的签署档案</h3>${my.length ? table([['sign_id', '签署号'], ['doc_type', '文件类型'], ['doc_ref', '文件'], ['doc_version', '版本'], ['method', '签署方式'], ['role_at_sign', '签署身份'], ['opinion', '意见'], ['created_at', '签署时间']], my, { method: v => SIGN_METHOD_CN[v] || v, role_at_sign: v => ROLE_CN[v] || v || '—' }) : '<p class="hint">暂无签署记录。</p>'}</div>`;
+  return h;
+}
+function sgMethodHint() {
+  const m = $('sgMethod').value;
+  $('sgConsentBox').style.display = m === 'PrintImage' ? 'block' : 'none';
+  $('sgHint').textContent = m === 'ReliableESign' ? '正式电子签名须接入具备资质的第三方认证服务（接口预留）：此处填写证书参考仅做留痕，不构成可靠电子签名。' : m === 'LocalBio' ? '请使用「Passkey本地生物验证签署」按钮：指纹/面容在设备本地完成，系统只验签断言。' : m === 'CompanySeal' ? '公司电子盖章请走上方印章使用审批流程。' : '';
+}
+async function upEv(inp, name) {
+  const f = $(inp).files[0]; if (!f) return null;
+  const fd = new FormData(); fd.append('file', f);
+  const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error);
+  return { name: name || j.fileName, hash: j.hash };
+}
+async function sealRegister() {
+  try {
+    const img = await upEv('slImg', '印模图像'), cert = await upEv('slCert', '电子印章证书'), doc = await upEv('slDoc', '印章申请及制作资料');
+    if (!doc) throw new Error('须上传申请及制作资料');
+    const payload = {
+      name: $('slName').value, kind: $('slKind').value, imageHash: img?.hash || '', certIssuer: $('slIssuer').value, certSerial: $('slSerial').value,
+      certValidFrom: $('slVf').value, certValidTo: $('slVt').value, certHash: cert?.hash || '', scope: $('slScope').value, restrictions: $('slRestr').value,
+      authorizedUsers: $('slAu').value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+    };
+    const j = await api('/api/seal/register', 'POST', { payload, evidence: [img, cert, doc].filter(Boolean) });
+    $('slMsg').className = 'msg ok'; $('slMsg').textContent = `印章 ${j.sealId} 登记入链，议案 ${j.resolutionNo} 进入线上表决（赞成须手写签名）`;
+    openTab('seals');
+  } catch (e) { $('slMsg').className = 'msg err'; $('slMsg').textContent = e.message; }
+}
+async function sealActivate(sid, rno, name, kind) {
+  try {
+    const h = await fileHash(new File(['印章启用执行说明 · ' + sid], '印章启用说明.txt'));
+    await api('/api/seal/activate', 'POST', { sealId: sid, resolutionNo: rno, name, kind, evidence: [{ name: '印章决议执行依据', hash: h }] });
+    openTab('seals');
+  } catch (e) { alert(e.message); }
+}
+async function sealSuspend(sid) {
+  const reason = prompt('停用原因（风控处置留痕）：'); if (!reason) return;
+  try {
+    const h = await fileHash(new File(['印章停用风控说明 · ' + sid + ' · ' + reason], '印章停用说明.txt'));
+    await api('/api/seal/suspend', 'POST', { payload: { sealId: sid, reason }, evidence: [{ name: '停用风控依据', hash: h }] });
+    openTab('seals');
+  } catch (e) { alert(e.message); }
+}
+async function sealRevokePropose(sid, name, kind) {
+  const reason = prompt('撤销原因（将发起股东会决议）：'); if (!reason) return;
+  try {
+    const no = 'RES-SLRV-' + Date.now().toString(36).toUpperCase();
+    const h = await fileHash(new File(['印章撤销议案 · ' + sid + ' · ' + reason], '撤销议案.txt'));
+    await api('/api/events', 'POST', { type: 'ResolutionProposed', payload: { resolutionNo: no, title: '电子印章撤销：' + name, kind: 'Seal', body: 'Shareholders', params: { sealId: sid, name, kind } }, evidence: [{ name: '撤销议案依据', hash: h }] });
+    const rno = prompt('议案已发起：' + no + '。表决通过后输入决议号执行撤销（可稍后在决议页查看）：', no);
+    if (!rno) return;
+    const h2 = await fileHash(new File(['印章撤销执行说明 · ' + sid], '撤销执行说明.txt'));
+    await api('/api/seal/revoke', 'POST', { sealId: sid, resolutionNo: rno, name, kind, reason, evidence: [{ name: '撤销决议执行依据', hash: h2 }] });
+    openTab('seals');
+  } catch (e) { alert(e.message); }
+}
+async function sealUsePropose() {
+  try {
+    const doc = await upEv('suDoc', '待盖章文件'); if (!doc) throw new Error('须上传待盖章文件');
+    const no = 'RES-SU-' + Date.now().toString(36).toUpperCase();
+    const payload = { sealId: $('suSeal').value, docRef: $('suRef').value, docHash: doc.hash, docVersion: $('suVer').value, purpose: $('suPurpose').value };
+    window._SEAL_USE = { ...payload, rno: no };
+    await api('/api/events', 'POST', { type: 'ResolutionProposed', payload: { resolutionNo: no, title: '印章使用审批：' + payload.docRef, kind: 'SealUse', body: 'Shareholders', params: { sealId: payload.sealId, docHash: payload.docHash, docRef: payload.docRef } }, evidence: [doc] });
+    $('suRes').value = no;
+    $('suMsg').className = 'msg ok'; $('suMsg').textContent = '使用审批议案 ' + no + ' 已发起：表决通过后凭决议盖章。';
+  } catch (e) { $('suMsg').className = 'msg err'; $('suMsg').textContent = e.message; }
+}
+async function sealStamp() {
+  try {
+    const u = window._SEAL_USE; if (!u) throw new Error('请先发起使用审批决议');
+    const rno = $('suRes').value; if (rno !== u.rno) throw new Error('决议号与本次审批不符');
+    const j = await api('/api/seal/stamp', 'POST', { resolutionNo: rno, payload: { sealId: u.sealId, docRef: u.docRef, docHash: u.docHash, docVersion: u.docVersion, purpose: u.purpose }, evidence: [{ name: '待盖章文件', hash: u.docHash }] });
+    $('suMsg').className = 'msg ok'; $('suMsg').textContent = '盖章留痕 ' + j.usageId + '：记录与证书序列号关联，可查验。';
+    window._SEAL_USE = null; openTab('seals');
+  } catch (e) { $('suMsg').className = 'msg err'; $('suMsg').textContent = e.message; }
+}
+async function sgSubmit() {
+  try {
+    const m = $('sgMethod').value;
+    const doc = await upEv('sgDoc', '待签署文件');
+    const payload = { docType: $('sgType').value, docRef: $('sgRef').value, docVersion: $('sgVer').value || (doc ? doc.hash.slice(0, 12) : ''), docHash: doc?.hash || '', method: m, opinion: 'Approve', signatureHash: '', certRef: $('sgCert').value, consent: m === 'PrintImage' ? $('sgConsent').checked : false };
+    let evidence = doc ? [doc] : [];
+    if (m === 'Handwrite') {
+      const sig = await signPad({ doc: payload.docType + ' ' + payload.docRef, opinion: '确认签署' });
+      if (!sig) throw new Error('已跳过签名：手写签名方式不可跳过');
+      payload.signatureHash = sig.hash; evidence.push(sig);
+    } else if (m === 'PrintImage' || m === 'PaperPrint') {
+      const pr = await upEv('sgPrint', m === 'PrintImage' ? '数字指印图像' : '纸面手印归档');
+      if (!pr) throw new Error('须上传指印/手印图像');
+      payload.signatureHash = pr.hash; evidence.push(pr);
+    } else if (m === 'LocalBio') { throw new Error('请使用「Passkey本地生物验证签署」按钮'); }
+    const j = await api('/api/sign', 'POST', { payload, evidence, opSecret: $('sgOp').value });
+    $('sgMsg').className = 'msg ok'; $('sgMsg').textContent = '签署留痕 ' + j.signId + '：签名与用户/身份/文件版本/时间关联入链。';
+    openTab('seals');
+  } catch (e) { $('sgMsg').className = 'msg err'; $('sgMsg').textContent = e.message; }
+}
+async function signVerify() {
+  const h = $('svHash').value.trim(); if (!h) return;
+  try {
+    const j = await api('/api/sign/verify?hash=' + encodeURIComponent(h));
+    $('svOut').innerHTML = j.ok ? table([['sign_id', '签署号'], ['user_id', '签署人'], ['role_at_sign', '签署身份'], ['doc_type', '文件类型'], ['doc_ref', '文件'], ['doc_version', '版本'], ['method', '方式'], ['opinion', '意见'], ['created_at', '时间']], j.records, { method: v => SIGN_METHOD_CN[v] || v, role_at_sign: v => ROLE_CN[v] || v || '—' }) : '<p class="msg err">未查验到对应签署记录：哈希不符或文件未被签署。</p>';
+  } catch (e) { $('svOut').innerHTML = '<p class="msg err">' + esc(e.message) + '</p>'; }
+}
+// ---- Passkey：设备本地生物识别，系统仅存公钥 ----
+async function pkRegister() {
+  try {
+    if (!window.PublicKeyCredential) throw new Error('本设备/浏览器不支持 WebAuthn');
+    const o = await api('/api/passkey/register-options');
+    const opt = o.publicKey;
+    opt.challenge = WebAuthnB64ToBuf(opt.challenge); opt.user.id = WebAuthnB64ToBuf(opt.user.id);
+    const cred = await navigator.credentials.create({ publicKey: opt });
+    const j = await api('/api/passkey/register', 'POST', {
+      challengeKey: o.challengeKey,
+      clientDataJSON: bufToB64url(new Uint8Array(cred.response.clientDataJSON)),
+      attestationObject: bufToB64url(new Uint8Array(cred.response.attestationObject))
+    });
+    alert('Passkey 登记成功：' + j.credentialId.slice(0, 12) + '…（仅存公钥，生物特征留在设备本地）');
+    openTab('seals');
+  } catch (e) { alert(e.message || e); }
+}
+async function pkRemove(cid) {
+  try { await api('/api/passkey/remove', 'POST', { credentialId: cid }); openTab('seals'); } catch (e) { alert(e.message); }
+}
+async function sgLocalBio() {
+  try {
+    if (!window.PublicKeyCredential) throw new Error('本设备/浏览器不支持 WebAuthn');
+    const doc = await upEv('sgDoc', '待签署文件');
+    const o = await api('/api/passkey/auth-options');
+    const opt = o.publicKey;
+    opt.challenge = WebAuthnB64ToBuf(opt.challenge);
+    opt.allowCredentials = (opt.allowCredentials || []).map(c => ({ type: c.type, id: WebAuthnB64ToBuf(c.id) }));
+    const as = await navigator.credentials.get({ publicKey: opt });
+    const j = await api('/api/sign/localbio', 'POST', {
+      challengeKey: o.challengeKey,
+      credentialId: bufToB64url(new Uint8Array(as.rawId)),
+      authenticatorData: bufToB64url(new Uint8Array(as.response.authenticatorData)),
+      clientDataJSON: bufToB64url(new Uint8Array(as.response.clientDataJSON)),
+      signature: bufToB64url(new Uint8Array(as.response.signature)),
+      payload: { docType: $('sgType').value, docRef: $('sgRef').value, docVersion: $('sgVer').value || (doc ? doc.hash.slice(0, 12) : ''), docHash: doc?.hash || '', opinion: 'Approve', signatureHash: doc?.hash || '' },
+      evidence: doc ? [doc] : []
+    });
+    $('sgMsg').className = 'msg ok'; $('sgMsg').textContent = '本地生物验证签署留痕 ' + j.signId + '（设备本地指纹/面容完成本人验证，系统仅验签断言）。';
+    openTab('seals');
+  } catch (e) { $('sgMsg').className = 'msg err'; $('sgMsg').textContent = e.message || String(e); }
+}
+function WebAuthnB64ToBuf(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; }
+function bufToB64url(u) { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_'); }
