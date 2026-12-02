@@ -89,6 +89,12 @@ public static partial class Projection
                 ("rn", (object?)a["realName"]?.GetValue<string>() ?? DBNull.Value), ("id", (object?)a["idNumber"]?.GetValue<string>() ?? DBNull.Value),
                 ("e", c.Evt.EventId));
             if (pending) await MakeInvite(c, userId, "activate", 7);
+            // 全员建档：操作员/治理身份同样是公司员工，设立即自动建立个人档案
+            var role0 = a["role"]!.GetValue<string>();
+            await EnsureArchive(c, "Account", userId, null,
+                a["realName"]?.GetValue<string>() ?? a["displayName"]!.GetValue<string>(), role0,
+                role0 is "Employee" ? "待定" : "管理层",
+                c.Evt.OccurredAt.UtcDateTime.ToString("yyyy-MM-dd"), a["idNumber"]?.GetValue<string>());
         }
         if (c.P["relations"] is JsonArray rels)
             foreach (JsonObject r in rels)
@@ -236,6 +242,8 @@ public static partial class Projection
         if (body == "Shareholders") entry["partyId"] = voteKey;
         else { entry["voteKey"] = voteKey; entry["role"] = role; }
         if (abstain) entry["abstain"] = true;
+        var sig = c.Ps("signatureHash");
+        if (sig != "") entry["signatureHash"] = sig; // 线上手写签名哈希入链（签名图存依据库）
         votes.Add(entry);
         bool passed; string tally;
         if (body == "Shareholders")
@@ -666,6 +674,10 @@ public static partial class Projection
             ("city", c.P["city"]?.GetValue<string>() ?? "default"),
             ("prof", profile.Count > 0 ? (object)profile.ToJsonString() : DBNull.Value), ("e", c.Evt.EventId));
         await c.Todo("SocialInsurance", $"参保登记待办：{c.Ps("name")}（入职当月核定基数）", new JsonObject { ["employeeId"] = c.Ps("employeeId") });
+        await EnsureArchive(c, "Employee", null, c.Ps("employeeId"), c.Ps("name"),
+            c.P["position"]?.GetValue<string>() ?? "员工",
+            profile["department"]?.GetValue<string>() ?? "待定", c.Ps("hireDate"),
+            profile["idNumber"]?.GetValue<string>());
         if (isSh) c.Impact($"股东兼任员工：{c.Ps("name")} 双身份分账（工资走薪酬线，分红走股权线，绝不混同）");
         c.Impact($"员工入职：{c.Ps("name")}，劳动合同 {c.Ps("contractId")} 已绑定");
     }
@@ -1028,6 +1040,10 @@ public static partial class Projection
         await c.Exec("UPDATE proj.accounts SET role='FormerOperator' WHERE user_id=@u", ("u", old));
         await c.Exec("DELETE FROM proj.sessions WHERE user_id=@old OR user_id=@nu", ("old", old), ("nu", nu));
         await c.Exec("UPDATE proj.accounts SET role='Operator' WHERE user_id=@u", ("u", nu));
+        var na = (await c.Rows("SELECT real_name,display_name,id_number FROM proj.accounts WHERE user_id=@u", ("u", nu)))[0];
+        await EnsureArchive(c, "Account", nu, null,
+            Pg.S(na["real_name"]) != "" ? Pg.S(na["real_name"]) : Pg.S(na["display_name"]), "Operator", "管理层",
+            c.Evt.OccurredAt.UtcDateTime.ToString("yyyy-MM-dd"), na["id_number"] as string);
         await c.Exec("UPDATE proj.todos SET assignee=@nu WHERE assignee=@old AND status='Open'", ("nu", nu), ("old", old));
         await c.Exec("UPDATE proj.handovers SET status='Closed' WHERE handover_id=@h", ("h", c.Ps("handoverId")));
         var resNo = ho["resolution_no"] as string;
@@ -1123,6 +1139,9 @@ public static partial class Projection
         }
         await c.Exec("UPDATE proj.accounts SET role='Operator', frozen=FALSE WHERE user_id=@u", ("u", nu));
         await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", nu));
+        var su0 = Pg.J(cs["successor"]) as JsonObject;
+        await EnsureArchive(c, "Account", nu, null, su0?["realName"]?.GetValue<string>() ?? nu, "Operator", "管理层",
+            c.Evt.OccurredAt.UtcDateTime.ToString("yyyy-MM-dd"), su0?["idNumber"]?.GetValue<string>(), su0);
         await c.Exec("UPDATE proj.emergency_cases SET status='Closed' WHERE case_id=@c", ("c", c.Ps("caseId")));
         c.Impact($"紧急接管完成 {c.Ps("caseId")}：{nu} 就任唯一授权操作员；原操作员历史永久保留不覆盖；企业数据/决议/事件流/合同完整保留");
     }

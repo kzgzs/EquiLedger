@@ -25,6 +25,7 @@ public static class Guard
         "BonusGranted", "ModuleSwitchChanged", "InvestmentReceived", "OperatorHandover",
         "CorrectionRecorded", "PeriodClosed", "EmployeeLeft", "CompanyInfoChanged", "AccountAdded", "InvestmentMade",
         "FixedAssetDisposed", "ProductionOrderCreated",
+        "ArchiveEmploymentUpdated", "ArchiveIdentityUpdated", "FormTemplateReviewed",
         "PurchaseApproved", "PurchasePaymentApproved", "LoanReceived", "LoanRepaid", "TaxReturnFiled",
         "EmployeeShareSubscription", "EmployeeShareGranted", "ReportClosed",
         "EsopGranted", "EsopExercised", "EsopExited", "VirtualDividendDeclared"
@@ -41,7 +42,8 @@ public static class Guard
         "OperatorHandover", "PayrollPaid", "PurchasePaid", "LoanReceived", "LoanRepaid",
         "IpCapitalized", "IpDisposed", "EsopGranted", "EsopExited", "VirtualDividendPaid",
         "InvestmentMade", "CompanyInfoChanged",
-        "HandoverStarted", "HandoverCompleted", "ProfileIdentityUpdated", "EmergencyCompleted", "EmergencyContactUpdated"
+        "HandoverStarted", "HandoverCompleted", "ProfileIdentityUpdated", "EmergencyCompleted", "EmergencyContactUpdated",
+        "ArchiveIdentityUpdated"
     };
     /// <summary>独资类主体：老板即唯一股东/经营者，向导默认仅操作员+监事；后续入股另行走增资事件。</summary>
     public static readonly HashSet<string> SoloTypes = new() { "一人有限责任公司", "个人独资企业", "个体工商户" };
@@ -66,6 +68,9 @@ public static class Guard
     private static readonly Dictionary<string, string[]> AllowedResolutionKinds = new()
     {
         ["RuleActivated"] = new[] { "RuleChange", "PayrollChange", "CommissionChange", "CharterAmend" },
+        ["ArchiveEmploymentUpdated"] = new[] { "General", "HR" },
+        ["ArchiveIdentityUpdated"] = new[] { "General", "HR" },
+        ["FormTemplateReviewed"] = new[] { "FormTemplate" },
         ["ShareSubscription"] = new[] { "CapitalIncrease", "ShareSubscription", "Founding" },
         ["ShareTransfer"] = new[] { "ShareTransfer" },
         ["ShareExit"] = new[] { "ShareExit" },
@@ -292,6 +297,42 @@ public static class Guard
             if (caller.Role != "Operator") throw new GuardException("RoleDenied", "紧急联系人登记变更仅限操作员本人二次认证后操作");
             if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "紧急联系人登记变更须附依据留痕");
             return;
+        }
+        // ---- 1.6.0 人员档案：本人自维护联系方式；实名相片二次认证；雇佣敏感字段与模板启用须线上决议 ----
+        if (t == "ArchiveCreated")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "建档由操作员凭档案表格照片+证件哈希录入");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "建档须附档案表格照片/证件等依据");
+            return;
+        }
+        if (t == "ArchiveContactUpdated")
+        {
+            if (caller.Role != "Operator" && Ps("userId") != caller.UserId)
+                throw new GuardException("RoleDenied", "档案联系方式/特长仅限本人或操作员维护");
+            return;
+        }
+        if (t == "ArchiveIdentityUpdated")
+        {
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "实名相片更新须附相片/证件依据");
+            if (Ps("userId") == caller.UserId) return; // 本人：操作密码二次认证（CriticalOps 闸）
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "他人实名相片更正仅限操作员凭线上决议");
+            // 操作员代更正：落入决议通道
+        }
+        if (t == "ArchiveEmploymentUpdated")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "雇佣敏感字段（部门/职位/编号/入离职）仅限操作员凭线上通过决议变更");
+            // 落入决议通道
+        }
+        if (t == "FormTemplateSubmitted")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "事件表格模板由操作员设计提交");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "模板设计稿须附依据");
+            return;
+        }
+        if (t == "FormTemplateReviewed")
+        {
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "模板启用/驳回由操作员凭决议执行");
+            // 落入决议通道（kind=FormTemplate 且已通过）
         }
         if (t == "ResetInvited")
         {

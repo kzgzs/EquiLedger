@@ -72,6 +72,8 @@ const EVENT_CN = {
   CompanyInfoChanged: '公司信息变更', OperatorHandover: '操作员移交', TodoCompleted: '待办办结', AccountAdded: '新增成员账号',
   ProfileContactUpdated: '个人联系方式更新', ProfileIdentityUpdated: '个人实名/账户资料更新', HandoverStarted: '操作员交接发起', HandoverAccepted: '交接接任确认', HandoverCancelled: '交接撤销', HandoverCompleted: '操作员交接完成',
   EmergencyRequested: '紧急接管申请', EmergencyReviewed: '紧急接管核验', EmergencyCompleted: '紧急接管完成', EmergencyContactUpdated: '紧急联系人变更',
+  ArchiveCreated: '人员档案建档', ArchiveContactUpdated: '档案联系方式更新', ArchiveIdentityUpdated: '档案实名相片更新', ArchiveEmploymentUpdated: '档案雇佣信息变更',
+  FormTemplateSubmitted: '事件表格模板提交', FormTemplateReviewed: '事件表格模板决议启用',
   EvidenceUploaded: '依据上传', SecurityAlert: '安全告警', AccountStatusChanged: '账号启停', LegalEntryAdded: '法务库新增条目',
   AccountActivated: '账号本人激活', LoginPasswordReset: '登录密码重置', OpSecretReset: '操作密码重置', LoginPasswordChanged: '登录密码修改', OpSecretChanged: '操作密码设置/修改', ResetInvited: '重置/激活邀请', ResolutionComment: '议案质询/意见'
 };
@@ -158,7 +160,7 @@ const NAV_PRIMARY = [
   ['fintax', '财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['fund', '资金管理'], ['budget', '预算管理']]],
   ['biz', '经营业务', [['scm', '采购'], ['sales', '销售管理'], ['crm', '客户关系'], ['supply', '供应链'], ['contract', '合同'], ['project', '项目管理']]],
   ['ops', '生产运营', [['erp', '资源总览'], ['prod', '生产管理'], ['stock', '库存管理'], ['quality', '质量管理'], ['logistics', '物流运输'], ['aftersale', '售后服务']]],
-  ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['ip', '知识产权'], ['admin', '行政办公']]],
+  ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['archives', '档案管理'], ['ip', '知识产权'], ['admin', '行政办公']]],
   ['law', '法律监督', [['legal', '法务库'], ['report', '举报处理']]],
   ['auto', '数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
   ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据']]],
@@ -167,10 +169,10 @@ const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
 // 角色可见菜单：治理身份只浏览+表决，不做日常操作；操作员全量；IT管理员仅账号安全
 const ROLE_TABS = {
   Admin: ['account', 'syssec'],
-  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'analytics', 'audit', 'legal', 'report'],
-  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'analytics', 'audit', 'legal', 'report'],
-  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'legal'],
-  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'legal', 'contract', 'analytics'],
+  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report'],
+  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report'],
+  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal'],
+  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics'],
   Employee: ['dash', 'account', 'quick'],
   FormerOperator: ['dash', 'account', 'quick', 'events', 'res', 'audit']
 };
@@ -524,13 +526,15 @@ const RENDER = {
       <button onclick="saveContact()">保存联系方式</button><p id="acCtMsg" class="msg"></p></div>
     <div class="card"><h4>修改登录密码</h4><div class="row"><input id="acOld" type="password" placeholder="原登录密码"><input id="acNew" type="password" placeholder="新登录密码(≥8位)"><button onclick="chgPwd()">修改（原会话失效）</button></div><p id="acMsg" class="msg"></p></div>
     <div class="card"><h4>${p.hasOp ? '修改操作密码' : '设置操作密码（重要操作二次认证必需）'}</h4><div class="row"><input id="acLogin" type="password" placeholder="登录密码核验">${p.hasOp ? '<input id="acOldOp" type="password" placeholder="原操作密码">' : ''}<input id="acNewOp" type="password" placeholder="新操作密码(≥8位)"><button onclick="chgOp()">设置/修改</button></div><p id="acOpMsg" class="msg"></p></div>
-    <div class="card"><h4>操作员交接（与我相关）</h4><div id="acHoBox" class="hint">加载中…</div></div>`;
+    <div class="card"><h4>操作员交接（与我相关）</h4><div id="acHoBox" class="hint">加载中…</div></div>
+    <div class="card"><h4>个人档案（工作证式全员档案 · 本人可维护联系方式与相片）</h4><div id="acArBox" class="hint">加载中…</div></div>`;
     try {
       const hs = await api('/api/handovers');
       $('acHoBox').innerHTML = hs.length ? table([['handover_id', '交接单'], ['from_user', '原操作员'], ['to_user', '接任者'], ['status', '状态'], ['effective_at', '生效时点']], hs,
         { status: v => tag(v, { Pending: 'warn', Accepted: 'warn', Closed: 'ok', Cancelled: 'dim' }), handover_id: (v, r) => esc(v) + (r.to_user === ME.userId && r.status === 'Pending' ? ` <button class="ghost" onclick="hoAccept('${esc(v)}')">确认接任</button>` : '') + (r.to_user === ME.userId && r.status === 'Accepted' ? ` <button class="ghost" onclick="hoComplete('${esc(v)}')">完成交接</button>` : '') + (r.from_user === ME.userId && (r.status === 'Pending' || r.status === 'Accepted') ? ` <button class="ghost" onclick="hoCancel('${esc(v)}')">撤销</button>` : '') })
         : '暂无与我相关的交接单。';
     } catch (e) { $('acHoBox').textContent = e.message; }
+    try { await loadMyArchive(); } catch (e) { $('acArBox').textContent = e.message; }
   },
   async events() {
     const es = await api('/api/events?limit=100');
@@ -570,6 +574,16 @@ const RENDER = {
     <button class="blue" onclick="exportPkg()">导出司法证据包</button>
     ${ME.role === 'Operator' || ME.role === 'Supervisor' ? '<button class="ghost" onclick="doAnchor()">链头锚定</button>' : ''}
     <div id="verifyResult"></div>`;
+  },
+  async archives() {
+    const rows = await api('/api/archives');
+    $('tabBody').innerHTML = `<h2>档案管理（全员表单 · 治理身份与操作员可见全部 · 点击展开详细档案）</h2>
+    <p class="hint">档案含：个人相片（工作证式，禁止AI/美颜处理照）、身份证前后照与脱敏号码、联系方式、雇佣信息、社保/工资银行账号、特长、部门职位、入离职时间；离职档案保留2年。占股/分红/绩效/工资明细为只读联动（敏感变更走线上决议）。董事长/股东/监事可修改本人档案；操作员可维护全员，雇佣敏感字段须线上通过决议。</p>
+    <div class="row"><button class="blue" onclick="window.open('/archive-form.html','_blank')">下载空白档案表（A4打印·填写贴相片后高清拍照交操作员）</button>
+    ${ME.role === 'Operator' ? '<button onclick="showArCreate()">上传档案表照片·录入建档</button>' : ''}</div>
+    <div id="arCreateBox"></div>
+    ${table([['archive_id', '档案号'], ['name', '姓名'], ['emp_no', '编号'], ['subject_type', '类别'], ['department', '部门'], ['position', '职位'], ['hire_date', '入职'], ['leave_date', '离职'], ['status', '状态'], ['op', '操作']], rows,
+      { subject_type: v => v === 'Account' ? '账号持有人' : '员工', status: v => tag(v, { Active: 'ok', Archived: 'dim' }), op: (v, r) => `<button class="ghost" onclick="openArchive('${esc(r.archive_id)}')">查看</button>` })}`;
   }
 };
 
@@ -601,7 +615,9 @@ async function vote() {
     const v = $('voteApprove').value;
     const payload = { resolutionNo: $('voteNo').value, approve: v === 'true', abstain: v === 'abstain' };
     if (ME.partyId) payload.partyId = ME.partyId;
-    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence: [] });
+    let evidence = [];
+    if (v === 'true') { const sig = await signPad(); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     $('voteMsg').className = 'msg ok'; $('voteMsg').textContent = '表决已入链：' + j.hash;
     openTab('res');
   } catch (e) { $('voteMsg').className = 'msg err'; $('voteMsg').textContent = e.message; }
@@ -616,7 +632,10 @@ async function commentRes() {
 const BODY_CN = { Shareholders: '股东会', Board: '董事会', Supervisory: '监事会' };
 async function quickVote(no, approve) {
   try {
-    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload: { resolutionNo: no, partyId: ME.partyId, approve }, evidence: [] });
+    const payload = { resolutionNo: no, partyId: ME.partyId, approve };
+    let evidence = [];
+    if (approve) { const sig = await signPad(); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     alert('表决已入链：' + j.hash.slice(0, 16) + '…');
     openTab(curTab);
   } catch (e) { alert(e.message); }
@@ -1163,7 +1182,7 @@ function evObj(o, prefix) {
   }
   return h;
 }
-function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); $('evOpRow').style.display = CRIT.has($('evType').value) ? 'flex' : 'none'; }
+function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); $('evOpRow').style.display = CRIT.has($('evType').value) ? 'flex' : 'none'; loadEvTemplates(); }
 function evCollect() {
   const out = {};
   document.querySelectorAll('#evFields [data-p]').forEach(el => {
@@ -1405,6 +1424,7 @@ RENDER['res'] = async () => {
   await baseRes();
   if (['Operator', 'Chairman', 'Director', 'Shareholder', 'Supervisor'].includes(ME.role)) {
     try { $('tabBody').insertAdjacentHTML('beforeend', await emergencyPanel()); } catch (e) { }
+    try { $('tabBody').insertAdjacentHTML('beforeend', await templatePanel()); } catch (e) { }
   }
 };
 // 登录通知事件：治理身份/操作员登录后首页置顶紧急接管待核验提醒
@@ -1565,6 +1585,8 @@ function showEmergency() {
     <div><label>继任者身份证号</label><input id="emId" maxlength="18"></div>
   </div>
   <div class="row"><input type="file" id="emProof"><span class="hint">死亡/失能证明等（哈希入链，原件核验时线下提交）</span></div>
+  <div class="row"><input type="file" id="emPhoto" accept="image/*"><input type="file" id="emIdF" accept="image/*"><input type="file" id="emIdB" accept="image/*"></div>
+  <p class="hint">继任者个人相片（工作证式）与身份证前后照：请上传原件高清照片，<b>不要上传AI生成或美颜等处理过的相片</b>；哈希入链、原件核验时线下提交。</p>
   <button onclick="emSubmit()">提交申请</button>
   <div id="emOut" class="msg"></div>
   <div id="emReviewBox" style="display:none">
@@ -1577,11 +1599,15 @@ async function emSubmit() {
   const f = $('emProof').files[0];
   if (!f) { $('emOut').className = 'msg err'; $('emOut').textContent = '请上传证明材料'; return; }
   const hash = await fileHash(f);
+  const ph = $('emPhoto').files[0], idf = $('emIdF').files[0], idb = $('emIdB').files[0];
   try {
     const j = await api('/api/emergency/request', 'POST', {
       contactName: $('emCn').value.trim(), contactPhone: $('emCp').value.trim(), applicantName: $('emAn').value.trim(),
       relation: $('emRel').value.trim(), reason: $('emReason').value.trim(),
-      successor: { username: $('emUn').value.trim(), realName: $('emRn').value.trim(), idNumber: $('emId').value.trim() },
+      successor: {
+        username: $('emUn').value.trim(), realName: $('emRn').value.trim(), idNumber: $('emId').value.trim(),
+        photoHash: ph ? await fileHash(ph) : '', idFrontHash: idf ? await fileHash(idf) : '', idBackHash: idb ? await fileHash(idb) : ''
+      },
       proof: [{ name: f.name, hash }]
     });
     EM_CASE = j.caseId; EM_TOKEN = j.reviewToken;
@@ -1660,3 +1686,253 @@ async function licenseGate() {
   return true;
 }
 (async () => { if (await licenseGate() && TOKEN) boot(); })();
+
+// ---------- 1.6.0 人员档案 / 档案表模板 / 线上手写签名 ----------
+async function viewEvidence(hash, title) {
+  try {
+    const r = await fetch('/api/evidence-file?hash=' + hash, { headers: { 'Authorization': 'Bearer ' + TOKEN } });
+    if (!r.ok) throw new Error('依据文件不可读');
+    const url = URL.createObjectURL(await r.blob());
+    $('modalTitle').textContent = title || '依据原件';
+    $('modalBody').innerHTML = `<img src="${url}" style="max-width:100%;max-height:70vh" alt="依据原件">`;
+    $('modal').style.display = 'flex';
+  } catch (e) { alert(e.message); }
+}
+function arPhotoBtn(hash, label) { return hash ? `<button class="ghost" onclick="viewEvidence('${esc(hash)}','${esc(label)}')">查看${esc(label)}</button>` : '<span class="hint">未上传</span>'; }
+function archiveTableHtml(d, self) {
+  const a = d.archive;
+  const row = (k, v) => `<tr><td style="width:130px"><b>${k}</b></td><td>${v ?? ''}</td></tr>`;
+  return `<table>
+  ${row('个人相片', arPhotoBtn(a.photo_hash, '个人相片') + ' <span class="hint">工作证式本人近照；禁止AI生成/美颜处理照</span>')}
+  ${row('姓名', esc(a.name))}${row('性别', esc(a.gender || ''))}${row('编号', esc(a.emp_no || ''))}
+  ${row('登录名', esc(a.user_id || '（无账号·员工档案）'))}
+  ${row('登录密码/操作密码', '<span class="hint">仅本人自设自改，任何人不可查看（哈希存证）</span>')}
+  ${row('身份证相片', arPhotoBtn(a.id_front_hash, '身份证人像面') + ' ' + arPhotoBtn(a.id_back_hash, '身份证国徽面'))}
+  ${row('身份证号', esc(d.idMasked || ''))}
+  ${row('家庭住址', esc(a.home_address || ''))}${row('常用手机号', esc(a.phone || ''))}${row('邮箱', esc(a.email || ''))}
+  ${row('钉钉', esc(a.dingtalk || ''))}${row('微信号', esc(a.wechat || ''))}${row('支付宝', esc(a.alipay || ''))}
+  ${row('是否持有股份', d.shares.length ? table([['party_id', '主体'], ['subscribed', '认缴'], ['paid_in', '实缴'], ['status', '状态']], d.shares) : '无持股（只读联动股权结构）')}
+  ${row('销售绩效明细', d.commissions.length ? table([['period', '期间'], ['order_id', '订单'], ['amount', '提成'], ['status', '状态'], ['rule_ref', '规则']], d.commissions) : '暂无提成记录（只读联动销售）')}
+  ${row('工资情况', d.payroll.length ? table([['period', '期间'], ['gross', '应发'], ['si_personal', '社保个人'], ['iit', '个税'], ['net', '实发']], d.payroll) + '<span class="hint">底薪/提成结构见推导明细与薪酬规则（只读）</span>' : '暂无算薪记录（只读联动薪酬）')}
+  ${row('社保情况', `参保城市 ${esc(d.social.city || '')} · 社保账号 ${esc(d.social.account || '')} · 最近个人缴纳 ${d.social.siPersonalLatest ?? '—'}`)}
+  ${row('工资银行账号', esc(d.bankMasked || ''))}
+  ${row('自身特长优势', esc(a.strengths || ''))}
+  ${row('所属部门', esc(a.department || ''))}${row('职位', esc(a.position || ''))}${row('职位权限介绍', esc(a.position_desc || ''))}
+  ${row('入职时间', esc(a.hire_date || ''))}${row('离职时间', esc(a.leave_date || '—'))}
+  ${row('档案状态', tag(a.status, { Active: 'ok', Archived: 'dim' }) + (a.retained_until ? ` 保留至 ${esc(a.retained_until)}` : ''))}
+  </table>`;
+}
+async function loadMyArchive() {
+  const rows = await api('/api/archives');
+  const mine = rows.find(r => r.user_id === ME.userId);
+  if (!mine) { $('acArBox').innerHTML = '尚未建档：请操作员在「企业资源→档案管理」上传档案表照片建档。'; return; }
+  const d = await api('/api/archives/detail?id=' + mine.archive_id);
+  $('acArBox').innerHTML = archiveTableHtml(d, true) + `
+  <p class="hint"><a href="/archive-form.html" target="_blank">下载空白A4档案表</a>（群里分发·填写贴工作证式相片后高清拍照交操作员录入；表内不含登录名/登录密码/操作密码）</p>
+  <div class="card"><h4>修改联系方式/特长（本人自行修改）</h4><div class="grid2">
+    <div><label>常用手机号</label><input id="arPhone" value="${esc(d.archive.phone || '')}"></div>
+    <div><label>家庭住址</label><input id="arAddr" value="${esc(d.archive.home_address || '')}"></div>
+    <div><label>邮箱</label><input id="arEmail" value="${esc(d.archive.email || '')}"></div>
+    <div><label>钉钉</label><input id="arDt" value="${esc(d.archive.dingtalk || '')}"></div>
+    <div><label>微信</label><input id="arWx" value="${esc(d.archive.wechat || '')}"></div>
+    <div><label>支付宝</label><input id="arAli" value="${esc(d.archive.alipay || '')}"></div>
+    <div><label>特长优势</label><input id="arStr" value="${esc(d.archive.strengths || '')}"></div>
+  </div><button onclick="saveArContact('${esc(mine.archive_id)}',true)">保存</button><p id="arCtMsg" class="msg"></p></div>
+  <div class="card"><h4>更新个人相片/身份证照（本人·操作密码二次核验）</h4>
+  <p class="hint">请上传工作证式本人近照与身份证前后照原件高清照片；不要上传AI生成或美颜等处理过的相片。</p>
+  <div class="row"><input type="file" id="arPhoto" accept="image/*"><input type="file" id="arIdF" accept="image/*"><input type="file" id="arIdB" accept="image/*"></div>
+  <div class="row"><input id="arIdOp" type="password" placeholder="操作密码"><button onclick="saveArIdentity('${esc(mine.archive_id)}',true)">核验并更新</button></div><p id="arIdMsg" class="msg"></p></div>
+  <p class="hint">部门/职位/编号/入离职等雇佣敏感字段：由操作员凭线上通过决议变更；占股/分红明细只读联动，变更走股权/分红决议。</p>`;
+}
+async function openArchive(id) {
+  const d = await api('/api/archives/detail?id=' + id);
+  $('modalTitle').textContent = '详细档案 · ' + d.archive.name;
+  let h = archiveTableHtml(d, d.canEditSelf);
+  if (d.canEditSelf) h += `<div class="card"><h4>修改本人联系方式</h4><div class="grid2">
+    <div><label>手机号</label><input id="arPhone" value="${esc(d.archive.phone || '')}"></div>
+    <div><label>住址</label><input id="arAddr" value="${esc(d.archive.home_address || '')}"></div>
+    <div><label>邮箱</label><input id="arEmail" value="${esc(d.archive.email || '')}"></div>
+    <div><label>钉钉</label><input id="arDt" value="${esc(d.archive.dingtalk || '')}"></div>
+    <div><label>微信</label><input id="arWx" value="${esc(d.archive.wechat || '')}"></div>
+    <div><label>支付宝</label><input id="arAli" value="${esc(d.archive.alipay || '')}"></div>
+    <div><label>特长</label><input id="arStr" value="${esc(d.archive.strengths || '')}"></div></div>
+    <button onclick="saveArContact('${esc(id)}',true)">保存</button><p id="arCtMsg" class="msg"></p></div>`;
+  if (d.isOperator) h += `<div class="card"><h4>操作员维护（雇佣敏感字段须线上决议）</h4>
+    <div class="grid2">
+    <div><label>部门</label><input id="arDep" value="${esc(d.archive.department || '')}"></div>
+    <div><label>职位</label><input id="arPos" value="${esc(d.archive.position || '')}"></div>
+    <div><label>职位权限介绍</label><input id="arPd" value="${esc(d.archive.position_desc || '')}"></div>
+    <div><label>编号</label><input id="arNo" value="${esc(d.archive.emp_no || '')}"></div>
+    <div><label>入职日期</label><input id="arHire" type="date" value="${esc(d.archive.hire_date || '')}"></div>
+    <div><label>离职日期（留空=在职）</label><input id="arLeave" type="date" value="${esc(d.archive.leave_date || '')}"></div>
+    <div><label>决议编号（已通过·HR类）</label><input id="arRes" placeholder="RES-…"></div>
+    <div><label>社保账号</label><input id="arSa" value="${esc(d.archive.social_account || '')}"></div>
+    <div><label>工资银行账号</label><input id="arBa" value="${esc(d.archive.bank_account || '')}"></div>
+    </div><div class="row"><input type="file" id="arEvFile"><button class="ghost" onclick="arUploadEv()">上传依据</button><span id="arEvList" class="hint"></span></div>
+    <button onclick="saveArEmployment('${esc(id)}')">凭决议变更雇佣信息</button><button class="ghost" onclick="arPropose('${esc(id)}')">发起雇佣变更议案（HR·股东会）</button><p id="arEmMsg" class="msg"></p></div>`;
+  $('modalBody').innerHTML = h; $('modal').style.display = 'flex';
+}
+let AR_EV = [];
+async function arPropose(id) {
+  try {
+    const no = 'RES-AR-' + Date.now().toString(36).toUpperCase();
+    const ev = AR_EV.length ? AR_EV : [{ name: '雇佣变更议案说明', hash: await fileHash(new File(['雇佣信息变更议案 · 档案 ' + id], '议案说明.txt')) }];
+    await api('/api/events', 'POST', { type: 'ResolutionProposed', payload: { resolutionNo: no, title: '人员雇佣信息变更议案（档案 ' + id + '）', kind: 'HR', body: 'Shareholders', params: { archiveId: id } }, evidence: ev });
+    $('arRes').value = no;
+    $('arEmMsg').className = 'msg ok'; $('arEmMsg').textContent = '议案 ' + no + ' 已发起：请股东/董事/监事在「决议」页表决（赞成须手写签名），通过后回此处凭决议执行。';
+  } catch (e) { $('arEmMsg').className = 'msg err'; $('arEmMsg').textContent = e.message; }
+}
+async function arUploadEv() {
+  const f = $('arEvFile').files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+  const j = await r.json(); if (!r.ok) { alert(j.error); return; }
+  AR_EV.push({ name: j.fileName, hash: j.hash }); $('arEvList').textContent = AR_EV.map(x => x.name).join('、');
+}
+async function saveArContact(id, self) {
+  const fields = { phone: $('arPhone').value, homeAddress: $('arAddr').value, email: $('arEmail').value, dingtalk: $('arDt').value, wechat: $('arWx').value, alipay: $('arAli').value, strengths: $('arStr').value };
+  try {
+    await api('/api/archive/contact', 'POST', { payload: self ? { userId: ME.userId, fields } : { archiveId: id, fields } });
+    $('arCtMsg').className = 'msg ok'; $('arCtMsg').textContent = '已保存并入链留痕';
+  } catch (e) { $('arCtMsg').className = 'msg err'; $('arCtMsg').textContent = e.message; }
+}
+async function saveArIdentity(id, self) {
+  try {
+    const up = async (inp) => { const f = $(inp).files[0]; if (!f) return null; const fd = new FormData(); fd.append('file', f); const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j.hash; };
+    const ph = await up('arPhoto'), idf = await up('arIdF'), idb = await up('arIdB');
+    if (!ph && !idf && !idb) throw new Error('请选择要更新的相片');
+    const evidence = [ph, idf, idb].filter(Boolean).map(h => ({ name: '档案相片', hash: h }));
+    await api('/api/archive/identity', 'POST', { payload: { userId: ME.userId, archiveId: id, photoHash: ph, idFrontHash: idf, idBackHash: idb }, opSecret: $('arIdOp').value, evidence });
+    $('arIdMsg').className = 'msg ok'; $('arIdMsg').textContent = '相片已更新入链（哈希存证）';
+  } catch (e) { $('arIdMsg').className = 'msg err'; $('arIdMsg').textContent = e.message; }
+}
+async function saveArEmployment(id) {
+  try {
+    const payload = { archiveId: id, department: $('arDep').value, position: $('arPos').value, positionDesc: $('arPd').value, empNo: $('arNo').value, hireDate: $('arHire').value, leaveDate: $('arLeave').value, socialAccount: $('arSa').value, bankAccount: $('arBa').value };
+    await api('/api/archive/employment', 'POST', { resolutionNo: $('arRes').value, payload, evidence: AR_EV });
+    $('arEmMsg').className = 'msg ok'; $('arEmMsg').textContent = '已凭决议变更入链'; AR_EV = [];
+  } catch (e) { $('arEmMsg').className = 'msg err'; $('arEmMsg').textContent = e.message; }
+}
+function showArCreate() {
+  $('arCreateBox').innerHTML = `<div class="card"><h4>上传档案表·录入建档（操作员）</h4>
+  <p class="hint">流程：员工/管理层从群里下载空白A4档案表 → 填写并贴相片 → 高清拍照交操作员 → 此处上传表格照片与证件照 → 对照照片结构化录入（OCR引擎预留接口，当前为对照录入）→ 提交建档入链。</p>
+  <div class="row"><input type="file" id="acFormPhoto" accept="image/*"><span class="hint">填写后的档案表高清照片</span></div>
+  <div class="row"><input type="file" id="acPhoto" accept="image/*"><input type="file" id="acIdF" accept="image/*"><input type="file" id="acIdB" accept="image/*"><span class="hint">个人相片/身份证前后照（禁止AI/美颜照）</span></div>
+  <div class="grid2">
+    <div><label>类别</label><select id="acSubType"><option value="Employee">员工（无账号）</option><option value="Account">账号持有人</option></select></div>
+    <div><label>登录名（账号持有人填）</label><input id="acSubUser"></div>
+    <div><label>员工编号（员工填）</label><input id="acSubEmp"></div>
+    <div><label>姓名</label><input id="acName"></div>
+    <div><label>性别</label><select id="acGender"><option value="">未填</option><option>男</option><option>女</option></select></div>
+    <div><label>身份证号</label><input id="acIdNum" maxlength="18"></div>
+    <div><label>部门</label><input id="acDep"></div>
+    <div><label>职位</label><input id="acPos"></div>
+    <div><label>入职日期</label><input id="acHire" type="date"></div>
+    <div><label>手机号</label><input id="acPhone2"></div>
+    <div><label>住址</label><input id="acAddr2"></div>
+    <div><label>社保账号</label><input id="acSa2"></div>
+    <div><label>工资银行账号</label><input id="acBa2"></div>
+    <div><label>特长优势</label><input id="acStr2"></div>
+  </div>
+  <button onclick="arCreate()">提交建档（入链）</button><p id="acCreateMsg" class="msg"></p></div>`;
+}
+async function arCreate() {
+  try {
+    const up = async (inp) => { const f = $(inp).files[0]; if (!f) return null; const fd = new FormData(); fd.append('file', f); const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error); return { name: j.fileName, hash: j.hash }; };
+    const form = await up('acFormPhoto'); if (!form) throw new Error('须上传填写后的档案表照片');
+    const ph = await up('acPhoto'), idf = await up('acIdF'), idb = await up('acIdB');
+    const evidence = [form, ph, idf, idb].filter(Boolean);
+    const payload = {
+      subject: { type: $('acSubType').value, userId: $('acSubUser').value || null, employeeId: $('acSubEmp').value || null },
+      name: $('acName').value, gender: $('acGender').value, idNumber: $('acIdNum').value,
+      department: $('acDep').value, position: $('acPos').value, hireDate: $('acHire').value,
+      phone: $('acPhone2').value, homeAddress: $('acAddr2').value, socialAccount: $('acSa2').value, bankAccount: $('acBa2').value, strengths: $('acStr2').value,
+      photoHash: ph?.hash || '', idFrontHash: idf?.hash || '', idBackHash: idb?.hash || ''
+    };
+    const j = await api('/api/archive/create', 'POST', { payload, evidence });
+    $('acCreateMsg').className = 'msg ok'; $('acCreateMsg').textContent = '建档入链 ' + j.archiveId + '（哈希 ' + j.hash.slice(0, 16) + '…）';
+    openTab('archives');
+  } catch (e) { $('acCreateMsg').className = 'msg err'; $('acCreateMsg').textContent = e.message; }
+}
+// 线上手写签名：canvas 手写 → PNG 哈希入链（原件存依据库）
+function signPad() {
+  return new Promise(resolve => {
+    $('modalTitle').textContent = '线上手写签名（赞成决议时签署）';
+    $('modalBody').innerHTML = `<p class="hint">请在下方区域手写签名（鼠标/触屏）。签名图哈希入链、原件存依据库；可跳过。</p>
+    <canvas id="sigCanvas" width="560" height="180" style="border:1px solid var(--line);background:#fff;touch-action:none;max-width:100%"></canvas>
+    <div class="row"><button class="ghost" onclick="sigClear()">重写</button><button onclick="sigDone()">签署并继续</button><button class="ghost" onclick="sigSkip()">跳过签名</button></div>`;
+    $('modal').style.display = 'flex';
+    const cv = $('sigCanvas'); const ctx = cv.getContext('2d'); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#111';
+    let drawing = false, used = false;
+    const pos = e => { const r = cv.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e; return [(t.clientX - r.left) * (cv.width / r.width), (t.clientY - r.top) * (cv.height / r.height)]; };
+    const down = e => { drawing = true; used = true; const [x, y] = pos(e); ctx.beginPath(); ctx.moveTo(x, y); e.preventDefault(); };
+    const move = e => { if (!drawing) return; const [x, y] = pos(e); ctx.lineTo(x, y); ctx.stroke(); e.preventDefault(); };
+    const up = () => { drawing = false; };
+    cv.addEventListener('mousedown', down); cv.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+    cv.addEventListener('touchstart', down); cv.addEventListener('touchmove', move); cv.addEventListener('touchend', up);
+    window.sigClear = () => { ctx.clearRect(0, 0, cv.width, cv.height); used = false; };
+    window.sigSkip = () => { closeModal(); resolve(null); };
+    window.sigDone = async () => {
+      if (!used) { alert('请先手写签名'); return; }
+      const blob = await new Promise(r2 => cv.toBlob(r2, 'image/png'));
+      const fd = new FormData(); fd.append('file', blob, 'signature.png');
+      const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+      const j = await r.json(); if (!r.ok) { alert(j.error); return; }
+      closeModal(); resolve({ name: '线上手写签名', hash: j.hash });
+    };
+  });
+}
+// 事件表格模板（操作员设计→线上决议通过→启用）
+async function templatePanel() {
+  const ts = await api('/api/form-templates');
+  let h = `<div class="panel"><h3>事件表格模板（操作员设计 · 线上决议通过方可启用）</h3>
+  <p class="hint">重大事件一律线上通过/驳回决议自动录入；需附表格的事件使用已启用模板采集字段。模板由操作员设计提交后自动发起股东会议案，表决通过后操作员启用。</p>`;
+  if (ME.role === 'Operator') h += `<div class="card"><h4>设计新模板</h4><div class="grid2">
+    <div><label>模板名称</label><input id="ftName" placeholder="如：采购验收单"></div>
+    <div><label>适用事件类型</label><select id="ftType">${Object.keys(TEMPLATES).map(t => `<option value="${t}">${EVENT_CN[t] || t}</option>`).join('')}</select></div></div>
+    <div id="ftFields"></div><button class="ghost" onclick="ftAddField()">＋ 增加字段</button>
+    <div class="row"><input type="file" id="ftFile"><span class="hint">设计稿依据</span></div>
+    <button onclick="ftSubmit()">提交模板并发起决议</button><p id="ftMsg" class="msg"></p></div>`;
+  h += (ts.length ? table([['template_id', '模板'], ['name', '名称'], ['event_type', '适用事件'], ['status', '状态'], ['resolution_no', '决议'], ['op', '操作']], ts,
+    { status: v => tag(v, { Pending: 'warn', Active: 'ok', Rejected: 'dim' }), op: (v, r) => ME.role === 'Operator' && r.status === 'Pending' ? `<button class="ghost" onclick="ftReview('${esc(r.template_id)}','${esc(r.resolution_no)}',true,'${esc(r.name)}','${esc(r.event_type)}')">决议通过后启用</button><button class="ghost" onclick="ftReview('${esc(r.template_id)}','${esc(r.resolution_no)}',false,'${esc(r.name)}','${esc(r.event_type)}')">驳回</button>` : '' })
+    : '<p class="hint">暂无模板。</p>') + '</div>';
+  return h;
+}
+function ftAddField() {
+  $('ftFields').insertAdjacentHTML('beforeend', `<div class="row ftrow"><input class="ftk" placeholder="字段标识(英文)" style="width:140px"><input class="ftl" placeholder="中文标签" style="flex:1"><select class="ftt"><option value="str">文本</option><option value="num">数字</option></select><button class="ghost" onclick="this.parentNode.remove()">删</button></div>`);
+}
+async function ftSubmit() {
+  try {
+    const fields = [...document.querySelectorAll('#ftFields .ftrow')].map(r => ({ key: r.querySelector('.ftk').value.trim(), label: r.querySelector('.ftl').value.trim(), type: r.querySelector('.ftt').value })).filter(f => f.key && f.label);
+    if (!fields.length) throw new Error('至少设计一个字段');
+    const f = $('ftFile').files[0]; if (!f) throw new Error('须上传设计稿依据');
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+    const ej = await r.json(); if (!r.ok) throw new Error(ej.error);
+    const j = await api('/api/form-template/submit', 'POST', { payload: { name: $('ftName').value, eventType: $('ftType').value, fields }, evidence: [{ name: ej.fileName, hash: ej.hash }] });
+    $('ftMsg').className = 'msg ok'; $('ftMsg').textContent = `模板 ${j.templateId} 已提交，议案 ${j.resolutionNo} 进入线上表决`;
+    openTab('res');
+  } catch (e) { $('ftMsg').className = 'msg err'; $('ftMsg').textContent = e.message; }
+}
+async function ftReview(tid, rno, approve, name, et) {
+  try {
+    const h = await fileHash(new File(['模板决议执行说明 · ' + tid + ' · ' + rno + ' · ' + (approve ? '启用' : '驳回')], '模板决议执行说明.txt'));
+    await api('/api/form-template/review', 'POST', { templateId: tid, resolutionNo: rno, approve, name, eventType: et, evidence: [{ name: '模板决议执行依据', hash: h }] });
+    openTab('res');
+  } catch (e) { alert(e.message); }
+}
+async function loadEvTemplates() {
+  try {
+    const ts = await api('/api/form-templates');
+    const act = ts.filter(t => t.status === 'Active' && t.event_type === $('evType').value);
+    window._EV_TPL = act;
+    const box = document.createElement('div'); box.className = 'card';
+    box.innerHTML = act.length ? `<h4>事件表格模板（决议通过方可使用）</h4><select id="evTpl" onchange="renderEvTpl()"><option value="">不使用模板</option>${act.map(t => `<option value="${t.template_id}">${esc(t.name)}</option>`).join('')}</select><div id="evTplFields"></div>` : '<p class="hint">本事件类型暂无已启用表格模板。</p>';
+    $('evFields').appendChild(box);
+  } catch (e) { }
+}
+function renderEvTpl() {
+  const t = (window._EV_TPL || []).find(x => x.template_id === $('evTpl').value);
+  const fs = t ? (typeof t.fields === 'string' ? JSON.parse(t.fields) : t.fields) : [];
+  $('evTplFields').innerHTML = fs.map(f => `<div class="row"><b style="min-width:110px">${esc(f.label)}</b><input data-p="templateFields.${esc(f.key)}" data-t="${f.type === 'num' ? 'num' : 'str'}" style="flex:1"></div>`).join('');
+}

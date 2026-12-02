@@ -187,6 +187,12 @@ public static partial class Projection
             case "EmergencyReviewed": await EmergencyReviewed(c); break;
             case "EmergencyCompleted": await EmergencyCompleted(c); break;
             case "EmergencyContactUpdated": await EmergencyContactUpdated(c); break;
+            case "ArchiveCreated": await ArchiveCreated(c); break;
+            case "ArchiveContactUpdated": await ArchiveContactUpdated(c); break;
+            case "ArchiveIdentityUpdated": await ArchiveIdentityUpdated(c); break;
+            case "ArchiveEmploymentUpdated": await ArchiveEmploymentUpdated(c); break;
+            case "FormTemplateSubmitted": await FormTemplateSubmitted(c); break;
+            case "FormTemplateReviewed": await FormTemplateReviewed(c); break;
             case "RelationDeclared": await RelationDeclared(c); break;
             case "ResolutionProposed": await ResolutionProposed(c); break;
             case "ResolutionVoted": await ResolutionVoted(c); break;

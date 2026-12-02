@@ -1182,6 +1182,16 @@ public static class Endpoints
                 new JsonObject { ["fileHash"] = hash, ["fileName"] = file.FileName, ["storedPath"] = path }));
             return Results.Json(new { hash, fileName = file.FileName, eventId = e.EventId });
         }).DisableAntiforgery();
+        app.MapGet("/api/evidence-file", async (string hash, HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            if (hash.Length != 64 || hash.Any(ch => !Uri.IsHexDigit(ch))) return Results.BadRequest(new { error = "哈希格式无效" });
+            var dir = Environment.GetEnvironmentVariable("EQUI_EVIDENCE_DIR") ?? "/data/evidence";
+            var path = Path.Combine(dir, hash);
+            if (!File.Exists(path)) return Results.Json(new { error = "依据文件不存在" }, statusCode: 404);
+            return Results.File(await File.ReadAllBytesAsync(path), "application/octet-stream");
+        });
 
         // ---------- 验真 / 证据包 / 锚定 ----------
         app.MapGet("/api/verify", async (HttpRequest req) =>
@@ -1346,6 +1356,132 @@ public static class Endpoints
                 error = "设立冷静期不提供清空重来：企业数据/决议/事件流/合同永久保留。资料更正走「个人账号」或更正决议；换操作员走「组织权限→操作员交接」；操作员失联/重病/去世走「紧急接管」。",
                 kind = "NoWipe"
             }, statusCode: 400);
+        });
+
+        // ---------- 1.6.0 人员档案：全员表单（治理+操作员看全部；本人看自己）；敏感雇佣字段须线上决议 ----------
+        app.MapGet("/api/archives", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            const string cols = "archive_id,subject_type,user_id,employee_id,name,emp_no,gender,department,position,hire_date,leave_date,status,retained_until,phone,email";
+            var rows = c.Role is "Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor"
+                ? await conn.Rows($"SELECT {cols} FROM proj.archives ORDER BY created_at LIMIT 500")
+                : await conn.Rows($"SELECT {cols} FROM proj.archives WHERE user_id=@u", ("u", c.UserId));
+            return Results.Json(JRows(rows));
+        });
+        app.MapGet("/api/archives/detail", async (string id, HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            var rows = await conn.Rows("SELECT * FROM proj.archives WHERE archive_id=@a", ("a", id));
+            if (rows.Count == 0) return Results.Json(new { error = "档案不存在" }, statusCode: 404);
+            var ar = rows[0];
+            var isSelf = Pg.S(ar["user_id"]) == c.UserId;
+            if (!isSelf && c.Role is not ("Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor")) return Deny("无权查看他人档案");
+            var party = Pg.S(ar["subject_type"]) == "Account"
+                ? (await conn.Scalar("SELECT party_id FROM proj.accounts WHERE user_id=@u", ("u", Pg.S(ar["user_id"])))) as string ?? ""
+                : (await conn.Scalar("SELECT party_id FROM proj.employees WHERE employee_id=@e", ("e", Pg.S(ar["employee_id"])))) as string ?? "";
+            var eids = new List<string>();
+            if (Pg.S(ar["employee_id"]) != "") eids.Add(Pg.S(ar["employee_id"]));
+            if (party != "")
+                foreach (var er in await conn.Rows("SELECT employee_id FROM proj.employees WHERE party_id=@p", ("p", party)))
+                    if (!eids.Contains(Pg.S(er["employee_id"]))) eids.Add(Pg.S(er["employee_id"]));
+            var shares = party == "" ? new List<Dictionary<string, object?>>() : JRows(await conn.Rows(
+                "SELECT party_id,subscribed,paid_in,status FROM proj.cap_positions WHERE cap_version=(SELECT COALESCE(MAX(version),0) FROM proj.cap_versions) AND party_id=@p", ("p", party)));
+            var payroll = eids.Count == 0 ? new List<Dictionary<string, object?>>() : JRows(await conn.Rows(
+                "SELECT period,employee_id,gross,si_personal,iit,net,derivation FROM proj.payroll_lines WHERE employee_id=ANY(@e) ORDER BY period DESC LIMIT 6", ("e", eids.ToArray())));
+            var commissions = eids.Count == 0 ? new List<Dictionary<string, object?>>() : JRows(await conn.Rows(
+                "SELECT period,order_id,amount,status,rule_ref FROM proj.commissions WHERE employee_id=ANY(@e) ORDER BY period DESC LIMIT 12", ("e", eids.ToArray())));
+            var city = eids.Count == 0 ? "" : (await conn.Scalar("SELECT social_insurance_city FROM proj.employees WHERE employee_id=@e", ("e", eids[0]))) as string ?? "";
+            var idn = Pg.S(ar["id_number"]);
+            var masked = idn.Length >= 10 ? idn[..6] + "********" + idn[^4..] : idn;
+            var bank = Pg.S(ar["bank_account"]);
+            return Results.Json(new
+            {
+                archive = JRow(ar),
+                idMasked = masked,
+                bankMasked = bank.Length > 8 ? bank[..4] + "********" + bank[^4..] : bank,
+                shares, payroll, commissions,
+                social = new { city, account = Pg.S(ar["social_account"]), siPersonalLatest = payroll.Count > 0 ? payroll[0]["si_personal"] : null },
+                canEditSelf = isSelf,
+                isOperator = c.Role == "Operator"
+            });
+        });
+        app.MapPost("/api/archive/create", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可上传建档");
+            var draft = new EventStore.Draft("ArchiveCreated", c.UserId, null,
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject()));
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, archiveId = "AR" + e.EventId.ToString("N")[..10], hash = e.Hash }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/archive/contact", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
+            if (c.Role != "Operator") payload["userId"] = c.UserId;
+            var draft = new EventStore.Draft("ArchiveContactUpdated", c.UserId, null, new JsonArray(), payload);
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/archive/identity", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
+            var self = c.Role != "Operator" || payload["userId"]?.GetValue<string>() == c.UserId;
+            if (self)
+            {
+                await using var oc = db.App();
+                var opHash = await oc.Scalar("SELECT op_hash FROM proj.accounts WHERE user_id=@u", ("u", c.UserId)) as string;
+                if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
+                if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误：实名相片更新二次认证未通过");
+                payload["userId"] = c.UserId;
+                payload["opVerified"] = true;
+            }
+            var draft = new EventStore.Draft("ArchiveIdentityUpdated", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), payload);
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/archive/employment", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("雇佣敏感字段变更仅限操作员凭线上决议");
+            var draft = new EventStore.Draft("ArchiveEmploymentUpdated", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject()));
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapGet("/api/form-templates", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role is not ("Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor")) return Deny("仅治理身份与操作员可查看模板");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT template_id,name,event_type,fields,status,resolution_no,created_at FROM proj.form_templates ORDER BY created_at DESC LIMIT 100")));
+        });
+        app.MapPost("/api/form-template/submit", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("模板由操作员设计提交");
+            var draft = new EventStore.Draft("FormTemplateSubmitted", c.UserId, null,
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject()));
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, templateId = "FT" + e.EventId.ToString("N")[..10], resolutionNo = "RES-FT-" + e.EventId.ToString("N")[..10] }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
+        });
+        app.MapPost("/api/form-template/review", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("模板启用/驳回由操作员凭决议执行");
+            var draft = new EventStore.Draft("FormTemplateReviewed", c.UserId, body["resolutionNo"]?.GetValue<string>(),
+                (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()),
+                new JsonObject { ["templateId"] = body["templateId"]?.GetValue<string>() ?? "", ["approve"] = body["approve"]?.GetValue<bool>() ?? false, ["name"] = body["name"]?.GetValue<string>() ?? "", ["eventType"] = body["eventType"]?.GetValue<string>() ?? "" });
+            try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
+            catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
     }
 }

@@ -644,3 +644,47 @@ CREATE TABLE IF NOT EXISTS proj.emergency_cases (
 ALTER TABLE proj.emergency_cases ADD COLUMN IF NOT EXISTS approvals JSONB NOT NULL DEFAULT '{}';
 GRANT SELECT, INSERT, UPDATE ON proj.handovers TO equi_app;
 GRANT SELECT, INSERT, UPDATE ON proj.emergency_cases TO equi_app;
+-- 1.6.0 人员档案（全员：账号持有人+员工；离职保留2年；敏感雇佣字段须线上决议）
+CREATE TABLE IF NOT EXISTS proj.archives (
+    archive_id TEXT PRIMARY KEY,
+    subject_type TEXT NOT NULL,            -- Account/Employee
+    user_id TEXT, employee_id TEXT,
+    name TEXT NOT NULL, emp_no TEXT, gender TEXT,
+    photo_hash TEXT, id_front_hash TEXT, id_back_hash TEXT, id_number TEXT,
+    home_address TEXT, phone TEXT, email TEXT, dingtalk TEXT, wechat TEXT, alipay TEXT,
+    strengths TEXT, department TEXT, position TEXT, position_desc TEXT,
+    hire_date DATE, leave_date DATE,
+    social_account TEXT, bank_account TEXT,
+    status TEXT NOT NULL DEFAULT 'Active', -- Active/Archived(离职保留)
+    retained_until DATE,
+    extra JSONB NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_archives_user ON proj.archives(user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_archives_emp ON proj.archives(employee_id) WHERE employee_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS proj.form_templates (
+    template_id TEXT PRIMARY KEY, name TEXT NOT NULL, event_type TEXT NOT NULL,
+    fields JSONB NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'Pending', -- Pending/Active/Rejected（须线上决议通过方可启用）
+    resolution_no TEXT, created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE ON proj.archives TO equi_app;
+GRANT SELECT, INSERT, UPDATE ON proj.form_templates TO equi_app;
+-- 历史库幂等补档：与重放生成规则逐字一致（archive_id/emp_no/created_at 同源事件），保证验真可比对
+INSERT INTO proj.archives(archive_id,subject_type,user_id,employee_id,name,emp_no,position,position_desc,department,hire_date,id_number,created_at,source_event_id)
+SELECT 'AR' || substring(replace(a.source_event_id::text,'-','') from 1 for 10) || a.user_id, 'Account', a.user_id, NULL,
+       COALESCE(a.real_name, a.display_name), 'E' || substring(replace(a.source_event_id::text,'-','') from 1 for 8),
+       a.role,
+       (CASE a.role WHEN 'Operator' THEN '授权操作员' WHEN 'Chairman' THEN '董事长' WHEN 'Director' THEN '董事' WHEN 'Shareholder' THEN '股东' WHEN 'Supervisor' THEN '监事' WHEN 'Admin' THEN 'IT管理员' WHEN 'FormerOperator' THEN '原操作员' ELSE '员工' END) || '（岗位职责见组织权限配置）',
+       CASE WHEN a.role='Employee' THEN '待定' ELSE '管理层' END,
+       (SELECT occurred_at::date FROM events.event_log e WHERE e.event_id=a.source_event_id),
+       a.id_number, (SELECT occurred_at FROM events.event_log e WHERE e.event_id=a.source_event_id), a.source_event_id
+FROM proj.accounts a WHERE NOT EXISTS (SELECT 1 FROM proj.archives x WHERE x.user_id=a.user_id);
+INSERT INTO proj.archives(archive_id,subject_type,user_id,employee_id,name,emp_no,position,position_desc,department,hire_date,id_number,created_at,source_event_id)
+SELECT 'AR' || substring(replace(em.source_event_id::text,'-','') from 1 for 10) || em.employee_id, 'Employee', NULL, em.employee_id,
+       em.name, 'E' || substring(replace(em.source_event_id::text,'-','') from 1 for 8),
+       COALESCE(em.position,'员工'),
+       (CASE COALESCE(em.position,'员工') WHEN 'Operator' THEN '授权操作员' WHEN 'Chairman' THEN '董事长' WHEN 'Director' THEN '董事' WHEN 'Shareholder' THEN '股东' WHEN 'Supervisor' THEN '监事' WHEN 'Admin' THEN 'IT管理员' WHEN 'FormerOperator' THEN '原操作员' ELSE '员工' END) || '（岗位职责见组织权限配置）',
+       COALESCE(em.profile->>'department','待定'), em.hire_date, em.profile->>'idNumber',
+       (SELECT occurred_at FROM events.event_log e WHERE e.event_id=em.source_event_id), em.source_event_id
+FROM proj.employees em WHERE NOT EXISTS (SELECT 1 FROM proj.archives x WHERE x.employee_id=em.employee_id);
