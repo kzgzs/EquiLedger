@@ -23,10 +23,10 @@
   <h2>登录</h2>
   <input id="loginUser" placeholder="用户名">
   <input id="loginPass" type="password" placeholder="密码">
-  <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button class="ghost" onclick="loadCaptcha()">刷新</button></div>
+  <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button type="button" class="ghost" onclick="loadCaptcha()">刷新</button></div>
   <button onclick="login()">登录</button>
   <div id="authMsg" class="msg"></div>
-  <p class="hint"><button class="ghost" onclick="showEmergency()">紧急接管申请（操作员失联/重病/失能/去世）</button></p>
+  <p class="hint"><button type="button" class="ghost" onclick="showEmergency()">紧急接管申请（操作员失联/重病/失能/去世）</button></p>
 </div>
 <div id="inviteView" class="panel narrow" style="display:none">
   <h2>账号激活 / 凭据重置（本人操作）</h2>
@@ -35,69 +35,6 @@
   <input id="ivOp" type="password" placeholder="操作密码（至少8位，用于重要操作二次认证）">
   <button onclick="acceptInvite()">本人确认并设置</button>
   <div id="ivMsg" class="msg"></div>
-</div>
-
-<div id="setupView" class="panel setup-wide" style="display:none">
-  <div class="row" style="justify-content:space-between">
-    <h2>公司设立向导（可视化填写 · 全员实名 · 仅一次）</h2>
-    <button class="ghost" onclick="hideSetup()">← 返回登录</button>
-  </div>
-
-  <h3>第一步 · 选类型载入模板</h3>
-  <div class="row">
-    <select id="setupPreset">
-      <option value="llc-multi">有限责任公司（多人）</option>
-      <option value="llc-solo">一人有限责任公司（老板单账号）</option>
-      <option value="joint">股份有限公司</option>
-      <option value="sole">个人独资企业（无限责任）</option>
-      <option value="partner">合伙企业（先分后税）</option>
-      <option value="individual">个体工商户（经营所得减半）</option>
-      <option value="foreign">外商投资企业</option>
-      <option value="branch">分支机构（分公司）</option>
-    </select>
-    <button class="ghost" onclick="loadPreset()">载入模板</button>
-  </div>
-  <p class="hint">一人公司=只有一个股东的有限责任公司；个人独资企业/个体工商户承担无限责任、缴经营所得，不是一回事。名称后缀须与类型一致（个体户/个人独资名称不得含“公司”字样）。</p>
-
-  <h3>第二步 · 公司信息（请对照营业执照填写）</h3>
-  <div class="grid2">
-    <div><label>企业全名（营业执照全称）</label><input id="coName" placeholder="如：玄铁栈道科技有限责任公司"></div>
-    <div><label>企业类型</label><select id="coType">
-      <option>有限责任公司</option><option>股份有限公司</option><option>个人独资企业</option>
-      <option>合伙企业</option><option>个体工商户</option><option>外商投资企业</option><option>分支机构</option>
-    </select></div>
-    <div><label>注册资本（元）</label><input id="coCap" type="number" value="1000000"></div>
-    <div><label>行业标签（逗号分隔）</label><input id="coTags" value="软件"></div>
-  </div>
-
-  <h3>第三步 · 成员名单（全员实名：真实姓名 + 身份证号）</h3>
-  <p class="hint">股东人数不限，点「增加成员」添加；一人公司老板在 Operator 行填认缴额即兼唯一股东。身份证号仅用于实名存证，界面与接口一律脱敏。</p>
-  <table id="memberTable">
-    <thead><tr><th>角色</th><th>登录名</th><th>密码（仅操作员本人自设）</th><th>真实姓名</th><th>身份证号</th><th>认缴额（股东填）</th><th></th></tr></thead>
-    <tbody></tbody>
-  </table>
-  <button class="ghost" onclick="addMember()">＋ 增加成员</button>
-
-  <h3>第四步 · 治理参数</h3>
-  <div class="grid2">
-    <div><label>表决通过门槛</label><select id="voteThreshold"><option value="0.5">过半数（50%）</option><option value="0.6667">三分之二（66.67%）</option></select></div>
-    <div><label>例行授权单笔上限（元）</label><input id="singleLimit" type="number" value="5000"></div>
-    <div><label>例行授权月度累计（元）</label><input id="monthlyCap" type="number" value="20000"></div>
-    <div><label>分红分配比例（0–1）</label><input id="payoutRatio" type="number" step="0.01" value="1"></div>
-    <div><label>强制分红下限（0–1，0=不强制）</label><input id="forceMinRatio" type="number" step="0.01" value="0.6"></div>
-  </div>
-
-  <h3>第五步 · 付款白名单（可后补）</h3>
-  <table id="wlTable"><thead><tr><th>收款账号</th><th>户名</th><th></th></tr></thead><tbody></tbody></table>
-  <button class="ghost" onclick="addWl()">＋ 增加白名单账户</button>
-
-  <details style="margin:12px 0"><summary class="hint">高级：额外章程条款（可空；合伙企业分配比例已按认缴自动生成）</summary>
-    <div id="exRules"></div>
-    <button class="ghost" onclick="addExRule()">＋ 增加一条条款</button>
-  </details>
-
-  <button onclick="doSetup()">全体实名确认 · 设立入链</button>
-  <div id="setupMsg" class="msg"></div>
 </div>
 
 <div id="mainView" style="display:none">

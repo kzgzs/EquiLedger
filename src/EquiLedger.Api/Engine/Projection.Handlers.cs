@@ -1047,6 +1047,14 @@ public static partial class Projection
         await c.Exec("UPDATE proj.accounts SET frozen=TRUE WHERE role='Operator'");
         await c.Exec("DELETE FROM proj.sessions WHERE user_id IN (SELECT user_id FROM proj.accounts WHERE role='Operator')");
         await c.Todo("Emergency", $"紧急接管申请 {cid}：暂停操作员高风险权限，待法律身份与授权核验", new JsonObject { ["caseId"] = cid }, idSuffix: cid);
+        // 登录通知：每位在世治理身份收到待核验通知事件（登录后待办/首页可见），执行通过或驳回
+        var gov = await c.Rows("SELECT user_id FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE");
+        foreach (var g in gov)
+        {
+            var gu = Pg.S(g["user_id"]);
+            await c.Todo("Emergency", $"紧急接管申请 {cid} 待您核验：请到「治理议事→紧急接管案件」执行通过或驳回（须联合通过继任者方可就任）",
+                new JsonObject { ["caseId"] = cid }, assignee: gu, idSuffix: cid + "-" + gu);
+        }
         c.Impact($"紧急接管申请 {cid}：现任操作员高风险权限与会话已暂停；紧急联系人不自动取得操作员身份或数据查看权；核验须法律身份+实际授权材料");
     }
 
@@ -1054,27 +1062,51 @@ public static partial class Projection
     {
         var cid = c.Ps("caseId");
         var approve = c.Pb("approve");
-        if (approve)
+        var cs = (await c.Rows("SELECT * FROM proj.emergency_cases WHERE case_id=@c", ("c", cid)))[0];
+        var allLegal = (JsonArray)Pg.J(cs["legal_refs"]);
+        foreach (var x in (JsonArray)(c.P["legalRefs"] ?? new JsonArray())) allLegal.Add(x?.DeepClone());
+        if (c.Evt.ActorId == "system")
         {
-            var cs = (await c.Rows("SELECT successor FROM proj.emergency_cases WHERE case_id=@c", ("c", cid)))[0];
-            var su = (JsonObject)Pg.J(cs["successor"]);
-            var un = su["username"]!.GetValue<string>();
-            var (pub, priv) = Crypto.GenerateKeyPair();
-            await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
-                VALUES(@u,@un,@dn,'Employee',NULL,'PENDING','Pending',@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
-                ("u", un), ("un", un), ("dn", su["realName"]!.GetValue<string>()), ("pub", pub), ("priv", priv),
-                ("rn", su["realName"]!.GetValue<string>()), ("id", su["idNumber"]!.GetValue<string>()), ("e", c.Evt.EventId));
-            await MakeInvite(c, un, "activate", 7);
-            await c.ExecJ("UPDATE proj.emergency_cases SET status='Approved', legal_refs=@lr, successor_user_id=@su WHERE case_id=@c",
-                new[] { ("lr", c.P["legalRefs"] ?? new JsonArray()) }, ("su", un), ("c", cid));
-            c.Impact($"紧急接管核验批准 {cid}：继任者 {un} 独立账号待本人激活自设凭据；法律核验材料入链（软件仅记录核验，继承/授权法律责任由企业有权主体承担）");
+            // 无在世治理身份：登记联系人凭一次性令牌提交法律材料，即时决定（软件只记录核验，不决定继承）
+            if (approve) await EmergencyApprove(c, cid, allLegal);
+            else await EmergencyReject(c, cid);
+            return;
         }
-        else
-        {
-            await c.Exec("UPDATE proj.emergency_cases SET status='Rejected' WHERE case_id=@c", ("c", cid));
-            await c.Exec("UPDATE proj.accounts SET frozen=FALSE WHERE role='Operator'");
-            c.Impact($"紧急接管申请 {cid} 核验未通过：操作员冻结解除；申请与核验意见永久留痕");
-        }
+        // 联合核验：董事长/股东/监事等在世治理身份一人一票，全部通过继任者方可就任
+        var ap = (JsonObject)Pg.J(cs["approvals"]);
+        ap[c.Evt.ActorId] = new JsonObject { ["approve"] = approve, ["at"] = AtO(c.Evt.OccurredAt) };
+        await c.ExecJ("UPDATE proj.emergency_cases SET approvals=@ap, legal_refs=@lr WHERE case_id=@c",
+            new (string, JsonNode?)[] { ("ap", ap), ("lr", allLegal) }, ("c", cid));
+        if (!approve) { await EmergencyReject(c, cid); return; }
+        var required = await c.Rows("SELECT user_id FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE");
+        var yes = required.Count(r => ap[Pg.S(r["user_id"])]?["approve"]?.GetValue<bool>() == true);
+        if (required.Count > 0 && yes >= required.Count) await EmergencyApprove(c, cid, allLegal);
+        else c.Impact($"紧急接管核验 {cid}：联合核验进度 {yes}/{required.Count}（须董事长/股东/监事等在世治理身份全部通过，继任者方可就任唯一操作员）");
+    }
+
+    private static async Task EmergencyApprove(ApplyCtx c, string cid, JsonArray allLegal)
+    {
+        var cs = (await c.Rows("SELECT successor FROM proj.emergency_cases WHERE case_id=@c", ("c", cid)))[0];
+        var su = (JsonObject)Pg.J(cs["successor"]);
+        var un = su["username"]!.GetValue<string>();
+        var (pub, priv) = Crypto.GenerateKeyPair();
+        await c.Exec(@"INSERT INTO proj.accounts(user_id,username,display_name,role,party_id,pwd_hash,status,pub_key,priv_key,real_name,id_number,source_event_id)
+            VALUES(@u,@un,@dn,'Employee',NULL,'PENDING','Pending',@pub,@priv,@rn,@id,@e) ON CONFLICT (user_id) DO NOTHING",
+            ("u", un), ("un", un), ("dn", su["realName"]!.GetValue<string>()), ("pub", pub), ("priv", priv),
+            ("rn", su["realName"]!.GetValue<string>()), ("id", su["idNumber"]!.GetValue<string>()), ("e", c.Evt.EventId));
+        await MakeInvite(c, un, "activate", 7);
+        await c.ExecJ("UPDATE proj.emergency_cases SET status='Approved', legal_refs=@lr, successor_user_id=@su WHERE case_id=@c",
+            new (string, JsonNode?)[] { ("lr", allLegal) }, ("su", un), ("c", cid));
+        await c.Exec("UPDATE proj.todos SET status='Done' WHERE kind='Emergency' AND status='Open' AND detail->>'caseId'=@c", ("c", cid));
+        c.Impact($"紧急接管联合核验通过 {cid}：继任者 {un} 独立账号待本人激活自设凭据；法律核验材料入链（软件仅记录核验，继承/授权法律责任由企业有权主体承担）");
+    }
+
+    private static async Task EmergencyReject(ApplyCtx c, string cid)
+    {
+        await c.Exec("UPDATE proj.emergency_cases SET status='Rejected' WHERE case_id=@c", ("c", cid));
+        await c.Exec("UPDATE proj.accounts SET frozen=FALSE WHERE role='Operator'");
+        await c.Exec("UPDATE proj.todos SET status='Done' WHERE kind='Emergency' AND status='Open' AND detail->>'caseId'=@c", ("c", cid));
+        c.Impact($"紧急接管申请 {cid} 核验未通过：操作员冻结解除；申请与核验意见永久留痕");
     }
 
     private static async Task EmergencyCompleted(ApplyCtx c)

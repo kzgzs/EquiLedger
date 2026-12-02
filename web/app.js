@@ -145,6 +145,8 @@ fetch('/api/setup-status').then(r => r.json()).then(s => {
   const sc = document.createElement('script'); sc.src = '/wizard.js'; document.body.appendChild(sc);
 }).catch(() => { });
 loadCaptcha(); initInvite();
+// 登录页回车=提交登录（不再触发刷新验证码）
+['loginUser', 'loginPass', 'capText'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); login(); } }));
 
 // ---------- 主框架 ----------
 // ---------- 主框架：一级功能领域常驻顶部，二级横向标签单行滚动 ----------
@@ -1405,6 +1407,18 @@ RENDER['res'] = async () => {
     try { $('tabBody').insertAdjacentHTML('beforeend', await emergencyPanel()); } catch (e) { }
   }
 };
+// 登录通知事件：治理身份/操作员登录后首页置顶紧急接管待核验提醒
+const baseDash = RENDER['dash'];
+RENDER['dash'] = async () => {
+  await baseDash();
+  if (['Operator', 'Chairman', 'Director', 'Shareholder', 'Supervisor'].includes(ME.role)) {
+    try {
+      const j = await api('/api/emergency/cases');
+      const pend = (j.cases || []).filter(c => c.status === 'Pending');
+      if (pend.length) $('tabBody').insertAdjacentHTML('afterbegin', `<div class="panel" style="border:1px solid var(--warn)"><h3>⚠ 紧急接管通知事件（${pend.length} 件待核验）</h3><p class="hint">紧急接管申请已入链，现任操作员高风险权限与会话已暂停。请到「治理议事→紧急接管案件」执行通过或驳回；须董事长/股东/监事等治理身份联合通过后，继任者方可成为新的唯一操作员。</p><button onclick="openTab('res')">前往核验</button></div>`);
+    } catch (e) { }
+  }
+};
 
 // ---------- 1.5.0 个人资料自维护 / 操作员交接 / 紧急接管 ----------
 async function saveIdentity() {
@@ -1490,13 +1504,25 @@ async function ecSave() {
   } catch (e) { $('ecMsg').className = 'msg err'; $('ecMsg').textContent = e.message; }
 }
 async function emergencyPanel() {
-  const cs = await api('/api/emergency/cases');
+  const j = await api('/api/emergency/cases');
+  const cs = j.cases || [], req = j.required || [];
+  const votes = r => { const a = r.approvals; try { return typeof a === 'string' ? JSON.parse(a || '{}') : (a || {}); } catch (e) { return {}; } };
+  const progress = r => {
+    const a = votes(r);
+    const yes = req.filter(u => a[u.user_id] && a[u.user_id].approve).length;
+    const names = req.map(u => `${esc(u.display_name || u.user_id)}(${u.role})：${a[u.user_id] ? (a[u.user_id].approve ? '通过' : '驳回') : '待核验'}`).join('；');
+    return `<b>${yes}/${req.length}</b><br><span class="hint">${names || '无在世治理身份（联系人令牌通道）'}</span>`;
+  };
   return `<div class="panel"><h3>紧急接管案件（法律身份+实际授权核验 · 接管≠数据重置）</h3>
-  <p class="hint">申请入链后操作员高风险权限与会话暂停；批准须附继承/授权/登记变更等法律材料；继任者经一次性链接自设凭据后就任，原操作员历史永久保留。</p>` +
-    (cs.length ? table([['case_id', '案件'], ['applicant_name', '申请人'], ['relation', '关系'], ['reason', '事由'], ['status', '状态'], ['successor_user_id', '继任者']], cs,
-      { status: v => tag(v, { Pending: 'warn', Approved: 'warn', Closed: 'ok', Rejected: 'dim' }), case_id: (v, r) => esc(v) + (r.status === 'Pending' ? ` <button class="ghost" onclick="emReview('${esc(v)}',true)">批准</button><button class="ghost" onclick="emReview('${esc(v)}',false)">驳回</button>` : '') })
+  <p class="hint">申请入链后操作员高风险权限与会话暂停，相关治理账号登录即收到通知事件；须董事长/股东/监事等在世治理身份<b>联合通过</b>（一人一票、全部通过）继任者方可成为新的唯一操作员；任一驳回即解除操作员冻结。批准须附继承/授权/登记变更等法律材料；继任者经一次性链接自设凭据后就任，原操作员历史永久保留。</p>` +
+    (cs.length ? table([['case_id', '案件'], ['applicant_name', '申请人'], ['relation', '关系'], ['reason', '事由'], ['status', '状态'], ['approvals', '联合核验进度'], ['successor_user_id', '继任者']], cs,
+      {
+        status: v => tag(v, { Pending: 'warn', Approved: 'warn', Closed: 'ok', Rejected: 'dim' }),
+        approvals: (v, r) => progress(r),
+        case_id: (v, r) => esc(v) + (r.status === 'Pending' && req.some(u => u.user_id === ME.userId) && !votes(r)[ME.userId] ? ` <button class="ghost" onclick="emReview('${esc(v)}',true)">通过</button><button class="ghost" onclick="emReview('${esc(v)}',false)">驳回</button>` : '')
+      })
       : '<p class="hint">暂无案件。</p>') +
-    `<div class="row"><input id="emLegalFile" type="file"><span class="hint">批准时上传法律核验材料（入链存证）</span></div><p id="emMsg" class="msg"></p></div>`;
+    `<div class="row"><input id="emLegalFile" type="file"><span class="hint">通过时上传法律核验材料（入链存证）</span></div><p id="emMsg" class="msg"></p></div>`;
 }
 async function emReview(cid, approve) {
   let legal = [];
@@ -1510,7 +1536,8 @@ async function emReview(cid, approve) {
   }
   try {
     const j2 = await api('/api/emergency/review', 'POST', { caseId: cid, approve, legalRefs: legal, note: '' });
-    if (j2.inviteLink) prompt('核验批准。继任者一次性激活链接（复制交付本人自设凭据）：', location.origin + j2.inviteLink);
+    if (j2.inviteLink) prompt('联合核验通过。继任者一次性激活链接（复制交付本人自设凭据）：', location.origin + j2.inviteLink);
+    else alert(`核验意见已入链：案件状态 ${j2.status}，联合核验进度 ${j2.approved}/${j2.required}（须全部通过继任者方可就任）`);
     openTab('res');
   } catch (e) { $('emMsg').className = 'msg err'; $('emMsg').textContent = e.message; }
 }
@@ -1526,7 +1553,7 @@ function showEmergency() {
   if (!v) { v = document.createElement('div'); v.id = 'emView'; v.className = 'panel narrow'; document.body.appendChild(v); }
   $('authView').style.display = 'none'; v.style.display = 'block';
   v.innerHTML = `<h2>紧急接管申请</h2>
-  <p class="hint">仅设立时登记且被授权的紧急联系人可申请。申请入链后暂停现任操作员高风险权限与会话；核验须死亡/失能证明与继承/授权法律材料；紧急联系人不自动成为操作员、不自动取得数据查看权。接管不清空企业数据。</p>
+  <p class="hint">仅设立时登记且被授权的紧急联系人可申请。申请入链后暂停现任操作员高风险权限与会话；核验须死亡/失能证明与继承/授权法律材料；紧急联系人不自动成为操作员、不自动取得数据查看权。接管不清空企业数据。<br><b>申请后的行为：</b>须董事长、股东、监事等相关治理身份联合核验通过后，继任者方可成为正式的新的唯一操作员；董事长、股东、监事等相关账号登录后会收到紧急接管的通知事件，并在「治理议事→紧急接管案件」执行通过或驳回（一人一票，任一驳回即解除操作员冻结）。</p>
   <div class="grid2">
     <div><label>登记紧急联系人姓名</label><input id="emCn"></div>
     <div><label>登记联系方式</label><input id="emCp"></div>

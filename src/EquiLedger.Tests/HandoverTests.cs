@@ -155,4 +155,37 @@ public class HandoverTests : IAsyncLifetime
         Assert.Equal("Operator", (string)(await _f.Rows("SELECT role FROM proj.accounts WHERE user_id='heir2'"))[0]["role"]!);
         Assert.True((await _f.Verifier.Verify()).Ok);
     }
+
+    [Fact]
+    public async Task 紧急接管_多治理身份_联合核验全票通过()
+    {
+        await _f.Found(); // op + alice/bob 股东 + sup 监事 + adm
+        await _f.Submit("EmergencyContactUpdated", "op", null, new JsonObject
+        {
+            ["contact"] = new JsonObject { ["name"] = "操紧急", ["phone"] = "13800000000", ["relation"] = "配偶", ["canInitiate"] = true },
+            ["opVerified"] = true
+        }, Fixture.Ev("联系人登记依据"));
+        var e = await _f.Submit("EmergencyRequested", "system", null, new JsonObject
+        {
+            ["contactName"] = "操紧急", ["contactPhone"] = "13800000000", ["applicantName"] = "操紧急",
+            ["reason"] = "操作员去世", ["successor"] = Successor("heir3", "继任者")
+        }, Fixture.Ev("死亡证明+继承公证"));
+        var cid = "EM" + e.EventId.ToString("N")[..10];
+        // 登录通知事件：每位在世治理身份各收到一条待核验待办
+        Assert.Equal(3m, await _f.ScalarD("SELECT COUNT(*) FROM proj.todos WHERE kind='Emergency' AND status='Open' AND assignee IN ('alice','bob','sup')"));
+        JsonArray Legal() => new(new JsonObject { ["name"] = "继承公证书", ["hash"] = "legal3" });
+        await _f.Submit("EmergencyReviewed", "alice", null, new JsonObject { ["caseId"] = cid, ["approve"] = true, ["legalRefs"] = Legal() });
+        Assert.Equal("Pending", (string)(await _f.Rows("SELECT status FROM proj.emergency_cases WHERE case_id='" + cid + "'"))[0]["status"]!); // 单票不足
+        var exDup = await _f.SubmitFails("EmergencyReviewed", "alice", null, new JsonObject { ["caseId"] = cid, ["approve"] = true, ["legalRefs"] = Legal() });
+        Assert.Equal("AlreadyReviewed", exDup.Kind); // 一人一票
+        await _f.Submit("EmergencyReviewed", "bob", null, new JsonObject { ["caseId"] = cid, ["approve"] = true, ["legalRefs"] = Legal() });
+        Assert.Equal("Pending", (string)(await _f.Rows("SELECT status FROM proj.emergency_cases WHERE case_id='" + cid + "'"))[0]["status"]!);
+        await _f.Submit("EmergencyReviewed", "sup", null, new JsonObject { ["caseId"] = cid, ["approve"] = true, ["legalRefs"] = Legal() });
+        Assert.Equal("Approved", (string)(await _f.Rows("SELECT status FROM proj.emergency_cases WHERE case_id='" + cid + "'"))[0]["status"]!); // 全票通过
+        Assert.Equal(0m, await _f.ScalarD("SELECT COUNT(*) FROM proj.todos WHERE kind='Emergency' AND status='Open' AND detail->>'caseId'='" + cid + "'"));
+        await _f.ActivatePending();
+        await _f.Submit("EmergencyCompleted", "heir3", null, new JsonObject { ["caseId"] = cid });
+        Assert.Equal("Operator", (string)(await _f.Rows("SELECT role FROM proj.accounts WHERE user_id='heir3'"))[0]["role"]!);
+        Assert.True((await _f.Verifier.Verify()).Ok);
+    }
 }

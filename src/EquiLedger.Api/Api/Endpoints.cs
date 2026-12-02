@@ -337,7 +337,7 @@ public static class Endpoints
                 ["applicantName"] = body["applicantName"]?.GetValue<string>() ?? "",
                 ["relation"] = body["relation"]?.GetValue<string>() ?? "",
                 ["reason"] = body["reason"]?.GetValue<string>() ?? "",
-                ["successor"] = body["successor"] ?? new JsonObject()
+                ["successor"] = body["successor"]?.DeepClone() ?? new JsonObject()
             };
             var draft = new EventStore.Draft("EmergencyRequested", "system", null, body["proof"] ?? new JsonArray(), payload);
             try
@@ -363,7 +363,7 @@ public static class Endpoints
                 if (ac is null) return Deny("未登录");
                 c = ac;
             }
-            var legal = body["legalRefs"] ?? new JsonArray();
+            var legal = (JsonArray)(body["legalRefs"]?.DeepClone() ?? new JsonArray());
             var payload = new JsonObject
             {
                 ["caseId"] = body["caseId"]?.GetValue<string>() ?? "",
@@ -386,7 +386,11 @@ public static class Endpoints
                         if (tk is string tks) inviteLink = "/#invite=" + tks;
                     }
                 }
-                return Results.Json(new { ok = true, inviteLink });
+                var st = await conn.Rows("SELECT status, approvals FROM proj.emergency_cases WHERE case_id=@c", ("c", payload["caseId"]!.GetValue<string>()));
+                var apj = (JsonObject)Pg.J(st[0]["approvals"]);
+                var yes = apj.Count(kv => kv.Value?["approve"]?.GetValue<bool>() == true);
+                var reqCount = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE"));
+                return Results.Json(new { ok = true, inviteLink, status = Pg.S(st[0]["status"]), approved = yes, required = reqCount });
             }
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
@@ -407,7 +411,9 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null || c.Role is not ("Operator" or "Chairman" or "Director" or "Shareholder" or "Supervisor")) return Deny("仅治理身份可查看紧急接管案件");
             await using var conn = db.App();
-            return Results.Json(JRows(await conn.Rows("SELECT case_id,contact_name,applicant_name,relation,reason,status,successor_user_id,created_at FROM proj.emergency_cases ORDER BY created_at DESC LIMIT 50")));
+            var cases = JRows(await conn.Rows("SELECT case_id,contact_name,applicant_name,relation,reason,status,successor_user_id,approvals,created_at FROM proj.emergency_cases ORDER BY created_at DESC LIMIT 50"));
+            var required = JRows(await conn.Rows("SELECT user_id,display_name,role FROM proj.accounts WHERE role IN ('Chairman','Director','Shareholder','Supervisor') AND status='Active' AND enabled=TRUE AND frozen=FALSE ORDER BY user_id"));
+            return Results.Json(new { cases, required });
         });
         app.MapGet("/api/emergency/status", async (string caseId, string phone) =>
         {
@@ -426,7 +432,7 @@ public static class Endpoints
             if (opHash == null) return Deny("请先在「个人账号」设置操作密码");
             if (!Crypto.VerifyPassword(body["opSecret"]?.GetValue<string>() ?? "", opHash)) return Deny("操作密码错误");
             var draft = new EventStore.Draft("EmergencyContactUpdated", c.UserId, null, body["evidence"] ?? new JsonArray(),
-                new JsonObject { ["contact"] = body["contact"] ?? new JsonObject(), ["opVerified"] = true });
+                new JsonObject { ["contact"] = body["contact"]?.DeepClone() ?? new JsonObject(), ["opVerified"] = true });
             try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); await store.Append(draft); return Results.Json(new { ok = true }); }
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });

@@ -272,6 +272,8 @@ public static class Guard
             }
             else if (caller.Role is not ("Chairman" or "Director" or "Shareholder" or "Supervisor"))
                 throw new GuardException("RoleDenied", "紧急接管核验权属治理身份（股东/董事/监事）");
+            if (((JsonObject)Pg.J(cs[0]["approvals"]))[caller.UserId] != null)
+                throw new GuardException("AlreadyReviewed", "您已提交过本案核验意见：联合核验一人一票，不得重复投票");
             if (p["approve"]?.GetValue<bool>() == true && (p["legalRefs"] as JsonArray)?.Count is null or 0)
                 throw new GuardException("NoEvidence", "批准须附继承/授权/登记变更等法律核验材料");
             return;
@@ -282,6 +284,13 @@ public static class Guard
             if (cs.Count == 0) throw new GuardException("NotFound", "紧急接管案件不存在");
             if (Pg.S(cs[0]["status"]) != "Approved") throw new GuardException("BadState", "案件须先核验批准");
             if (Pg.S(cs[0]["successor_user_id"]) != caller.UserId) throw new GuardException("RoleDenied", "仅核验确定的继任者本人可完成接管");
+            return;
+        }
+        if (t == "EmergencyContactUpdated")
+        {
+            // 紧急联系人登记变更：仅操作员（操作密码二次认证+依据留痕）；联系人不自动取得任何系统权限
+            if (caller.Role != "Operator") throw new GuardException("RoleDenied", "紧急联系人登记变更仅限操作员本人二次认证后操作");
+            if ((d.Evidence as JsonArray)?.Count is null or 0) throw new GuardException("NoEvidence", "紧急联系人登记变更须附依据留痕");
             return;
         }
         if (t == "ResetInvited")

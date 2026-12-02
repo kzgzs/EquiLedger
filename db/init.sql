@@ -638,7 +638,9 @@ CREATE TABLE IF NOT EXISTS proj.emergency_cases (
     relation TEXT, reason TEXT, successor JSONB NOT NULL DEFAULT '{}', successor_user_id TEXT,
     status TEXT NOT NULL DEFAULT 'Pending', -- Pending/Approved/Rejected/Closed
     review_token TEXT NOT NULL, legal_refs JSONB NOT NULL DEFAULT '[]',
+    approvals JSONB NOT NULL DEFAULT '{}', -- 治理身份联合核验：user_id → {approve, at}，一人一票
     created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
 );
+ALTER TABLE proj.emergency_cases ADD COLUMN IF NOT EXISTS approvals JSONB NOT NULL DEFAULT '{}';
 GRANT SELECT, INSERT, UPDATE ON proj.handovers TO equi_app;
 GRANT SELECT, INSERT, UPDATE ON proj.emergency_cases TO equi_app;
