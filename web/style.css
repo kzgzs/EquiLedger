@@ -28,7 +28,7 @@ nav::-webkit-scrollbar{height:6px}
 nav::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
 #tabBody{padding:20px 24px}
 table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}
-th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:middle}
 th{background:var(--th);color:var(--dim);font-weight:600;white-space:nowrap}
 td.num{text-align:right;font-family:Consolas,monospace}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0}

@@ -10,10 +10,12 @@
   h1 { font-size: 18px; text-align: center; margin: 0 0 4px; }
   .sub { text-align: center; font-size: 11px; color: #444; margin-bottom: 10px; }
   table { border-collapse: collapse; width: 100%; font-size: 12px; }
-  td, th { border: 1px solid #333; padding: 6px 6px; vertical-align: top; }
+  td, th { border: 1px solid #333; padding: 6px 6px; vertical-align: middle; }
   td.k { width: 90px; background: #f2f2f2; font-weight: bold; }
   .blank { height: 26px; }
-  .photo { width: 96px; height: 128px; border: 1px dashed #333; text-align: center; font-size: 11px; color: #555; padding-top: 40px; }
+  .photo { width: 96px; height: 128px; border: 1px dashed #333; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; font-size: 11px; color: #555; }
+  .idlab { font-weight: bold; font-size: 11px; margin-bottom: 4px; }
+  .idbox { width: 86mm; height: 56mm; border: 1px dashed #333; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 10px; color: #777; }
   .note { font-size: 11px; color: #333; margin-top: 8px; line-height: 1.7; }
   .sign { height: 46px; }
   @media print { .noprint { display: none; } body { padding: 0; } }
@@ -39,7 +41,10 @@
   <tr><td class="k">社保账号</td><td colspan="2" class="blank"></td><td class="k">参保城市</td><td class="blank"></td></tr>
   <tr><td class="k">工资银行账号</td><td colspan="4" class="blank"></td></tr>
   <tr><td class="k">自身特长优势</td><td colspan="4" class="blank" style="height:40px"></td></tr>
-  <tr><td class="k">身份证人像面</td><td colspan="2" style="height:70px">（贴复印件或另附高清照片）</td><td class="k">身份证国徽面</td><td style="height:70px">（贴复印件或另附高清照片）</td></tr>
+  <tr>
+    <td colspan="2"><div class="idlab">身份证人像面</div><div class="idbox">贴复印件或另附高清照片<br>（按标准卡 85.6×54mm 预留，四周留余量）</div></td>
+    <td colspan="3"><div class="idlab">身份证国徽面</div><div class="idbox">贴复印件或另附高清照片<br>（按标准卡 85.6×54mm 预留，四周留余量）</div></td>
+  </tr>
   <tr><td class="k">本人签名</td><td colspan="2" class="sign"></td><td class="k">日期</td><td class="sign"></td></tr>
 </table>
 <div class="note">
