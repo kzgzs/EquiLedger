@@ -79,27 +79,42 @@ public static partial class Projection
             ("u", uid), ("s", sid), ("d", c.Ps("docRef")), ("h", c.Ps("docHash")), ("v", c.Ps("docVersion")),
             ("p", c.Ps("purpose")), ("usr", c.Evt.ActorId), ("r", c.Evt.ResolutionNo ?? ""),
             ("ih", Pg.S(sr["image_hash"])), ("cs", Pg.S(sr["cert_serial"])), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
-        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,created_at,source_event_id)
-            VALUES(@s,@u,@r,'SealUsage',@d,@v,@h,'CompanySeal','Approve',@ih,@cs,FALSE,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
+        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,route,created_at,source_event_id)
+            VALUES(@s,@u,@r,'SealUsage',@d,@v,@h,'CompanySeal','Approve',@ih,@cs,FALSE,'Formal',@at,@e) ON CONFLICT (sign_id) DO NOTHING",
             ("s", "SG" + c.Evt.EventId.ToString("N")[..10] + c.Evt.ActorId), ("u", c.Evt.ActorId),
             ("r", (object?)c.P["role"]?.GetValue<string>() ?? DBNull.Value), ("d", c.Ps("docRef")), ("v", c.Ps("docVersion")),
             ("h", c.Ps("docHash")), ("ih", Pg.S(sr["image_hash"])), ("cs", Pg.S(sr["cert_serial"])),
             ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+        await LockSignedDoc(c, "Formal");
         c.Impact($"电子盖章留痕 {uid}：印章 {sid} 盖于 {c.Ps("docRef")}（文件哈希 {c.Ps("docHash")[..Math.Min(12, c.Ps("docHash").Length)]}…），凭使用审批决议 {c.Evt.ResolutionNo}；盖章记录与证书序列号关联可查验");
     }
 
     private static async Task SignatureRecorded(ApplyCtx c)
     {
         var m = c.Ps("method");
-        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,credential_id,created_at,source_event_id)
-            VALUES(@s,@u,@r,@dt,@d,@v,@h,@m,@o,@sh,@cr,@co,@ci,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
+        var dt = c.Ps("docType");
+        var route = c.Ps("route") != "" ? c.Ps("route") : (dt is "Resolution" or "SealUsage" ? "Formal" : "Internal");
+        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,credential_id,route,created_at,source_event_id)
+            VALUES(@s,@u,@r,@dt,@d,@v,@h,@m,@o,@sh,@cr,@co,@ci,@ro,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
             ("s", "SG" + c.Evt.EventId.ToString("N")[..10] + c.Evt.ActorId), ("u", c.Evt.ActorId),
-            ("r", (object?)c.P["role"]?.GetValue<string>() ?? DBNull.Value), ("dt", c.Ps("docType")),
+            ("r", (object?)c.P["role"]?.GetValue<string>() ?? DBNull.Value), ("dt", dt),
             ("d", c.Ps("docRef")), ("v", c.Ps("docVersion")), ("h", c.Ps("docHash")), ("m", m),
             ("o", c.Ps("opinion")), ("sh", c.Ps("signatureHash")), ("cr", c.Ps("certRef")),
             ("co", c.Pb("consent")), ("ci", (object?)c.P["credentialId"]?.GetValue<string>() ?? DBNull.Value),
-            ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
-        c.Impact($"签署留痕：{c.Evt.ActorId} 以{SignMethodCn(m)}签署 {c.Ps("docType")} {c.Ps("docRef")}（版本 {c.Ps("docVersion")}）；签名/文件哈希入链，签署身份与时间关联");
+            ("ro", route), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+        await LockSignedDoc(c, route);
+        c.Impact($"签署留痕：{c.Evt.ActorId} 以{SignMethodCn(m)}签署 {dt} {c.Ps("docRef")}（版本 {c.Ps("docVersion")}·路线 {(route == "Formal" ? "正式法律文件" : "内部确认")}）；签名/文件哈希入链，签署身份与时间关联");
+    }
+
+    /// <summary>正式路线：签署后文件锁定+版本留存；多人依次/同时签署须同一文件哈希。</summary>
+    internal static async Task LockSignedDoc(ApplyCtx c, string route)
+    {
+        if (route != "Formal") return;
+        var dr = c.Ps("docRef"); var dv = c.Ps("docVersion"); var dh = c.Ps("docHash");
+        if (dr == "" || dv == "" || dh == "") return;
+        await c.Exec(@"INSERT INTO proj.signed_docs(doc_ref,doc_version,doc_hash,route,locked,locked_at,created_at,source_event_id)
+            VALUES(@d,@v,@h,'Formal',TRUE,@at,@at,@e) ON CONFLICT (doc_ref,doc_version) DO NOTHING",
+            ("d", dr), ("v", dv), ("h", dh), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
     }
 
     private static async Task PasskeyRegistered(ApplyCtx c)

@@ -133,6 +133,60 @@ public class SignSealTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 数字指印标记单独同意()
+    {
+        await _f.Found();
+        var ex = await _f.SubmitFails("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Other", ["docRef"] = "N-1", ["method"] = "PrintMark", ["signatureHash"] = "mk1", ["consent"] = false, ["route"] = "Internal"
+        }, Fixture.Ev("指印标记图"));
+        Assert.Equal("ConsentRequired", ex.Kind);
+        await _f.Submit("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Other", ["docRef"] = "N-1", ["method"] = "PrintMark", ["signatureHash"] = "mk1", ["consent"] = true, ["route"] = "Internal", ["role"] = "Shareholder"
+        }, Fixture.Ev("指印标记图"));
+        Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.sign_records WHERE method='PrintMark' AND consent=TRUE"));
+        Assert.True((await _f.Verifier.Verify()).Ok);
+    }
+
+    [Fact]
+    public async Task 正式路线文件锁定与多人同哈希签署()
+    {
+        await _f.Found();
+        var ex0 = await _f.SubmitFails("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Contract", ["docRef"] = "CT-L", ["docVersion"] = "v1", ["method"] = "Handwrite", ["signatureHash"] = "s1", ["route"] = "Formal"
+        }, Fixture.Ev("签名图"));
+        Assert.Equal("BadParams", ex0.Kind);
+        await _f.Submit("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Contract", ["docRef"] = "CT-L", ["docVersion"] = "v1", ["docHash"] = "dhL",
+            ["method"] = "Handwrite", ["signatureHash"] = "s1", ["route"] = "Formal", ["role"] = "Shareholder"
+        }, Fixture.Ev("签名图+文件"));
+        await _f.Submit("SignatureRecorded", "bob", null, new JsonObject
+        {
+            ["docType"] = "Contract", ["docRef"] = "CT-L", ["docVersion"] = "v1", ["docHash"] = "dhL",
+            ["method"] = "Handwrite", ["signatureHash"] = "s2", ["route"] = "Formal", ["role"] = "Shareholder"
+        }, Fixture.Ev("签名图+文件"));
+        var ex = await _f.SubmitFails("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Contract", ["docRef"] = "CT-L", ["docVersion"] = "v1", ["docHash"] = "dhX",
+            ["method"] = "Handwrite", ["signatureHash"] = "s3", ["route"] = "Formal"
+        }, Fixture.Ev("签名图"));
+        Assert.Equal("DocLocked", ex.Kind);
+        Assert.Equal(1m, await _f.ScalarD("SELECT COUNT(*) FROM proj.signed_docs WHERE doc_ref='CT-L' AND locked=TRUE"));
+        Assert.Equal(2m, await _f.ScalarD("SELECT COUNT(*) FROM proj.sign_records WHERE doc_ref='CT-L'"));
+        // 路线默认推导：决议类文件无 route 时归正式路线
+        await _f.Submit("SignatureRecorded", "alice", null, new JsonObject
+        {
+            ["docType"] = "Resolution", ["docRef"] = "RES-X", ["docVersion"] = "v1", ["docHash"] = "dhR",
+            ["method"] = "Handwrite", ["signatureHash"] = "s4"
+        }, Fixture.Ev("签名图"));
+        Assert.Equal("Formal", (string)(await _f.Rows("SELECT route FROM proj.sign_records WHERE doc_ref='RES-X'"))[0]["route"]!);
+        Assert.True((await _f.Verifier.Verify()).Ok);
+    }
+
+    [Fact]
     public async Task Passkey凭据仅本人管理且只存公钥()
     {
         await _f.Found();

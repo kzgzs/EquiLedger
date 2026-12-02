@@ -373,6 +373,9 @@ public static class Guard
             if ((bool)ur[0]["consumed"]!) throw new GuardException("ResolutionConsumed", "使用审批决议已消费，不得重复盖章");
             if (Pg.S(ur[0]["kind"]) != "SealUse") throw new GuardException("ResolutionKind", "盖章须凭 SealUse 类使用审批决议");
             CompareConsistency((JsonObject)Pg.J(ur[0]["params"]), p, "");
+            var sd2 = await conn.Rows("SELECT doc_hash,locked FROM proj.signed_docs WHERE doc_ref=@d AND doc_version=@v", ("d", Ps("docRef")), ("v", Ps("docVersion")));
+            if (sd2.Count > 0 && (bool)sd2[0]["locked"]! && Pg.S(sd2[0]["doc_hash"]) != Ps("docHash"))
+                throw new GuardException("DocLocked", "文件已锁定：与已签署版本哈希不符，禁止盖章（版本留存）");
             return;
         }
         if (t == "SignatureRecorded")
@@ -391,6 +394,10 @@ public static class Guard
                     if (!Pb("consent")) throw new GuardException("ConsentRequired", "指印图像属生物识别敏感个人信息：须明确告知用途并取得单独同意后方可采集");
                     if (sigEvCount == 0) throw new GuardException("NoEvidence", "数字指印须附指印图像依据");
                     break;
+                case "PrintMark":
+                    if (!Pb("consent")) throw new GuardException("ConsentRequired", "数字指印标记须明确告知用途并取得单独同意（屏幕按压为符号性标记，非指纹纹路）");
+                    if (sigEvCount == 0) throw new GuardException("NoEvidence", "数字指印标记须附标记图依据");
+                    break;
                 case "PaperPrint":
                     if (sigEvCount == 0) throw new GuardException("NoEvidence", "纸面手印须附拍照/扫描归档依据");
                     break;
@@ -404,6 +411,15 @@ public static class Guard
                     throw new GuardException("RoleDenied", "公司电子盖章须走印章使用审批流程（SealStamped），不得直接留痕");
                 default:
                     throw new GuardException("UnknownType", "未知签署方式");
+            }
+            // 1.7.1 两条路线：正式法律文件签署须文件哈希（完整性校验）+ 签署后锁定（多人签署须同哈希）
+            var route = Ps("route") != "" ? Ps("route") : (Ps("docType") is "Resolution" or "SealUsage" ? "Formal" : "Internal");
+            if (route == "Formal")
+            {
+                if (Ps("docHash") == "") throw new GuardException("BadParams", "正式路线签署须上传文件取得哈希：用于完整性校验与签署后锁定");
+                var sd = await conn.Rows("SELECT doc_hash,locked FROM proj.signed_docs WHERE doc_ref=@d AND doc_version=@v", ("d", Ps("docRef")), ("v", Ps("docVersion")));
+                if (sd.Count > 0 && (bool)sd[0]["locked"]! && Pg.S(sd[0]["doc_hash"]) != Ps("docHash"))
+                    throw new GuardException("DocLocked", "文件已锁定：与已签署版本哈希不符，禁止改签（版本留存）");
             }
             return;
         }

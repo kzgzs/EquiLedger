@@ -1541,6 +1541,13 @@ public static class Endpoints
             try { await using var conn = db.App(); await Guard.Validate(conn, draft, c); var e = await store.Append(draft); return Results.Json(new { ok = true, usageId = "SU" + e.EventId.ToString("N")[..10] }); }
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
+        app.MapGet("/api/signed-docs", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null) return Deny("未登录");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT * FROM proj.signed_docs ORDER BY locked_at DESC LIMIT 200")));
+        });
         app.MapGet("/api/seal/usages", async (HttpRequest req) =>
         {
             var c = await Auth(req, db);

@@ -635,7 +635,7 @@ async function commentRes() {
 const BODY_CN = { Shareholders: '股东会', Board: '董事会', Supervisory: '监事会' };
 const ROLE_CN = { Operator: '授权操作员', Chairman: '董事长', Director: '董事', Shareholder: '股东', Supervisor: '监事', Admin: 'IT管理员', Employee: '员工', FormerOperator: '原操作员' };
 const SEAL_KIND_CN = { Legal: '公司法定名称章', Contract: '合同专用章', Finance: '财务专用章', Business: '其他业务印章', Personal: '个人名章' };
-const SIGN_METHOD_CN = { InternalConfirm: '普通内部确认', Handwrite: '手机手写签名', PrintImage: '数字指印', PaperPrint: '真实纸面手印', LocalBio: '手机本地生物验证(Passkey)', ReliableESign: '正式电子签名(认证服务)', CompanySeal: '公司电子盖章' };
+const SIGN_METHOD_CN = { InternalConfirm: '普通内部确认', Handwrite: '手机手写签名', PrintMark: '数字指印标记(屏幕按压)', PrintImage: '数字指印(图像采集/上传)', PaperPrint: '真实纸面手印', LocalBio: '手机本地生物验证(Passkey)', ReliableESign: '正式电子签名(认证服务)', CompanySeal: '公司电子盖章' };
 async function quickVote(no, approve) {
   try {
     const payload = { resolutionNo: no, partyId: ME.partyId, approve, role: ME.role };
@@ -1026,7 +1026,7 @@ const TEMPLATES = {
   SealSuspended: { sealId: 'SL…', reason: '停用原因' },
   SealRevoked: { sealId: 'SL…', name: '印章名称', kind: 'Legal', reason: '撤销原因' },
   SealStamped: { sealId: 'SL…', docRef: '文件编号', docHash: '文件哈希', docVersion: '文件版本', purpose: '用印用途' },
-  SignatureRecorded: { docType: 'Contract', docRef: '文件编号', docVersion: '版本', docHash: '文件哈希', method: 'Handwrite', opinion: 'Approve', signatureHash: '签名哈希', certRef: '', consent: false },
+  SignatureRecorded: { docType: 'Contract', docRef: '文件编号', docVersion: '版本', docHash: '文件哈希', method: 'Handwrite', opinion: 'Approve', signatureHash: '签名哈希', certRef: '', consent: false, route: 'Internal' },
   PasskeyRegistered: { credentialId: '凭据ID', publicKey: '公钥', userId: '本人' },
   PasskeyRemoved: { credentialId: '凭据ID', userId: '本人' },
   ResolutionComment: { resolutionNo: 'RES-2026-002', comment: '质询或意见内容', role: 'Supervisor' },
@@ -1965,7 +1965,7 @@ function renderEvTpl() {
 const SIGN_MATRIX = [
   ['普通内部确认', '账号验证＋操作确认（操作密码二次认证）', '已实现'],
   ['手机手写签名', '手指或触控笔书写，签署确认面板＋本人再次验证', '已实现'],
-  ['数字指印', '指印图像采集或上传（单独同意＋用途告知＋严格保护）', '已实现'],
+  ['数字指印', '屏幕按压标记（符号性标记，非指纹纹路）或指印图像采集/上传（单独同意）', '已实现'],
   ['真实纸面手印', '纸面按印后拍照或扫描归档', '已实现'],
   ['手机指纹验证', '调用设备本地生物识别认证（WebAuthn/Passkey，仅存公钥）', '已实现'],
   ['正式电子签名', '可靠电子签名及认证服务（第三方CA接口预留＋证书留痕）', '服务预留'],
@@ -1977,8 +1977,13 @@ async function renderSeals() {
   const us = await api('/api/seal/usages');
   const my = await api('/api/signs');
   const pks = await api('/api/passkeys');
+  const sd = await api('/api/signed-docs');
   const isOp = ME.role === 'Operator';
   let h = `<h2>印章与电子签章管理（统一签署体系）</h2>
+  <div class="panel"><h3>两条技术路线</h3>
+  <p class="hint"><b>路线一·系统内部确认与签署</b>：一般内部事项、日常确认、普通业务文件及非重大事项。支持手机屏幕手写签名、屏幕数字指印标记、纸面指印照片/扫描上传、账号登录＋二次身份验证；记录文件版本、签署人、签署身份、时间与操作，并与对应业务事件关联。</p>
+  <p class="hint"><b>路线二·正式法律文件的可靠电子签署</b>：股东会/董事会/监事会决议、正式合同、股权转让、重大授权等。支持可靠电子签名、手机手写签名、按手印图像/采集附件（补充签署材料）、公司依法制作和授权使用的电子印章；电子签名认证及文件完整性校验、签署时间/身份/文件哈希/验证记录、多人依次或同时签署、签署后文件锁定和版本留存。正式文件建议接入依法设立的电子认证服务及合规电子签章服务；符合《电子签名法》第十三条条件的可靠电子签名与手写签名或者盖章具有同等法律效力。《民法典》第四百九十条：合同书形式订立合同，当事人签名、盖章或者按指印均可作为合同成立方式。</p>
+  <p class="hint"><b>技术区分（重要）</b>：手机屏幕手写签名、留下指印图像、手机指纹识别是三种不同技术。普通手机触摸屏不能直接读取指纹纹路，手指在屏幕滑动只形成手写轨迹，并非真正指纹图像；屏幕"数字指印标记"为符号性按压标记。如需真实指印，请纸面按印后拍照上传，或使用适配的指纹采集设备。</p></div>
   <p class="hint">电子印章不是上传一张红色公章图片随意贴到PDF：本系统印章须登记申请及制作资料、证书与有效期、授权人员、使用范围与限制，启用与撤销经线上决议，每次盖章凭使用审批决议留痕并可查验。<b>具备法律效力的可靠电子签名/合规电子印章须接入依法设立的第三方认证/印章服务（接口预留）；当前系统提供哈希链存证、证书留痕与签署档案，属存证级而非替代合规服务。</b></p>
   <p class="hint"><b>生物识别隐私：</b>指纹/面容属敏感个人信息。手机指纹验证优先使用操作系统本地生物识别或 Passkey，生物特征全程留在设备安全区，系统仅存公钥与断言验签结果，不收集/不保存原始指纹模板。确需采集指印图像的，须明确告知用途并取得单独同意（签署时勾选），图像哈希入链、原件受限访问。</p>
   <div class="panel"><h3>签署类型对应表</h3>${table([['t', '签署类型'], ['w', 'EquiLedger 实现方式'], ['s', '状态']], SIGN_MATRIX.map(r => ({ t: r[0], w: r[1], s: r[2] })), { s: v => tag(v, { '已实现': 'ok', '服务预留': 'warn', '流程已实现·合规服务预留': 'warn' }) })}</div>
@@ -2008,7 +2013,8 @@ async function renderSeals() {
     <div class="row"><button class="ghost" onclick="sealUsePropose()">发起使用审批决议</button><button onclick="sealStamp()">凭决议盖章留痕</button></div><p id="suMsg" class="msg"></p></div>`;
   h += `<div class="panel"><h3>电子盖章记录</h3>${us.length ? table([['usage_id', '盖章号'], ['seal_id', '印章'], ['doc_ref', '文件'], ['doc_hash', '文件哈希'], ['user_id', '盖章人'], ['approval_resolution_no', '审批决议'], ['cert_serial', '证书序列号'], ['created_at', '时间']], us) : '<p class="hint">暂无盖章记录。</p>'}</div>
   <div class="panel"><h3>统一签署（本人独立签署留痕）</h3><div class="grid2">
-    <div><label>文件类型</label><select id="sgType"><option value="Contract">合同</option><option value="Resolution">决议</option><option value="Archive">档案</option><option value="Other">其他文件</option></select></div>
+    <div><label>签署路线</label><select id="sgRoute" onchange="sgMethodHint()"><option value="Internal">路线一·内部确认签署</option><option value="Formal">路线二·正式法律文件签署</option></select></div>
+    <div><label>文件类型</label><select id="sgType"><option value="Contract">合同</option><option value="Resolution">决议</option><option value="ShareTransfer">股权转让</option><option value="MajorAuth">重大授权</option><option value="Archive">档案</option><option value="Other">其他文件</option></select></div>
     <div><label>文件编号</label><input id="sgRef"></div>
     <div><label>文件版本</label><input id="sgVer" placeholder="如：v1"></div>
     <div><label>签署方式</label><select id="sgMethod" onchange="sgMethodHint()">${Object.keys(SIGN_METHOD_CN).filter(m => m !== 'CompanySeal').map(m => `<option value="${m}">${SIGN_METHOD_CN[m]}</option>`).join('')}</select></div>
@@ -2016,19 +2022,57 @@ async function renderSeals() {
     <div><label>指印/手印图像（数字指印/纸面手印）</label><input type="file" id="sgPrint" accept="image/*"></div>
     <div><label>认证服务证书参考（正式电子签名）</label><input id="sgCert" placeholder="第三方CA证书序列号"></div>
     <div><label>操作密码（普通内部确认）</label><input id="sgOp" type="password"></div></div>
-    <p id="sgConsentBox" class="hint" style="display:none"><label><input type="checkbox" id="sgConsent"> 我已被告知：指印图像属生物识别敏感个人信息，仅用于本次签署留痕与查验，哈希入链、原件受限访问；我单独同意采集。</label></p>
+    <p id="sgConsentBox" class="hint" style="display:none"><label><input type="checkbox" id="sgConsent"> 我已被告知：指印图像/标记属生物识别敏感个人信息相关采集，仅用于本次签署留痕与查验，哈希入链、原件受限访问；我单独同意采集。</label></p>
     <p class="hint" id="sgHint"></p>
     <div class="row"><button onclick="sgSubmit()">签署并留痕</button><button class="ghost" onclick="pkRegister()">登记本机Passkey</button><button class="ghost" onclick="sgLocalBio()">Passkey本地生物验证签署</button></div>
     <p id="sgMsg" class="msg"></p>
     <p class="hint">我的Passkey：${pks.length ? pks.map(p => esc(p.credential_id.slice(0, 12)) + '… <button class="ghost" onclick="pkRemove(\'' + esc(p.credential_id) + '\')">移除</button>').join(' ') : '未登记（登记后可以用系统指纹/面容完成本人验证签署）'}</p></div>
+  <div class="panel"><h3>签署后文件锁定与版本留存（正式路线）</h3>${sd.length ? table([['doc_ref', '文件'], ['doc_version', '版本'], ['doc_hash', '文件哈希'], ['locked', '锁定'], ['locked_at', '首签锁定时间']], sd, { locked: v => v ? tag('已锁定', { '已锁定': 'ok' }) : tag('未锁定', { '未锁定': 'warn' }) }) : '<p class="hint">暂无锁定文件：正式路线签署后自动锁定该版本，多人依次/同时签署须同一文件哈希。</p>'}</div>
   <div class="panel"><h3>签章验证及历史文件查验</h3><div class="row"><input id="svHash" placeholder="输入签名哈希或文件哈希" style="flex:1"><button onclick="signVerify()">查验</button></div><div id="svOut"></div></div>
   <div class="panel"><h3>我的签署档案</h3>${my.length ? table([['sign_id', '签署号'], ['doc_type', '文件类型'], ['doc_ref', '文件'], ['doc_version', '版本'], ['method', '签署方式'], ['role_at_sign', '签署身份'], ['opinion', '意见'], ['created_at', '签署时间']], my, { method: v => SIGN_METHOD_CN[v] || v, role_at_sign: v => ROLE_CN[v] || v || '—' }) : '<p class="hint">暂无签署记录。</p>'}</div>`;
   return h;
 }
 function sgMethodHint() {
   const m = $('sgMethod').value;
-  $('sgConsentBox').style.display = m === 'PrintImage' ? 'block' : 'none';
-  $('sgHint').textContent = m === 'ReliableESign' ? '正式电子签名须接入具备资质的第三方认证服务（接口预留）：此处填写证书参考仅做留痕，不构成可靠电子签名。' : m === 'LocalBio' ? '请使用「Passkey本地生物验证签署」按钮：指纹/面容在设备本地完成，系统只验签断言。' : m === 'CompanySeal' ? '公司电子盖章请走上方印章使用审批流程。' : '';
+  $('sgConsentBox').style.display = (m === 'PrintImage' || m === 'PrintMark') ? 'block' : 'none';
+  const formal = $('sgRoute').value === 'Formal';
+  $('sgHint').textContent = m === 'ReliableESign' ? '正式电子签名须接入具备资质的第三方认证服务（接口预留）：此处填写证书参考仅做留痕，不构成可靠电子签名。'
+    : m === 'LocalBio' ? '请使用「Passkey本地生物验证签署」按钮：指纹/面容在设备本地完成，系统只验签断言。'
+    : m === 'PrintMark' ? '屏幕按压为符号性指印标记：普通触摸屏不能读取指纹纹路。真实指印请选「真实纸面手印」拍照上传或使用适配指纹采集设备。'
+    : m === 'CompanySeal' ? '公司电子盖章请走上方印章使用审批流程。'
+    : formal ? '正式路线：须上传待签署文件取得哈希（完整性校验），签署后该版本自动锁定；多人依次/同时签署须同一文件哈希；建议接入依法设立的电子认证/合规签章服务。' : '';
+}
+// 屏幕数字指印标记：按压≥0.8秒生成符号性标记图（非指纹纹路），哈希入链
+function markPad() {
+  return new Promise(resolve => {
+    $('modalTitle').textContent = '数字指印标记（屏幕按压·符号性标记）';
+    $('modalBody').innerHTML = `<p class="hint">用手指/鼠标按住下方区域≥0.8秒完成按压标记。普通触摸屏不能读取指纹纹路，本标记为符号性留痕；真实指印请纸面按印后拍照上传。</p>
+    <div id="mkPad" style="height:160px;border:1px dashed var(--line);background:#fff;display:flex;align-items:center;justify-content:center;touch-action:none;user-select:none"><span class="hint">在此处按压</span></div>
+    <div class="row"><button onclick="mkDone()">完成标记并上传</button><button class="ghost" onclick="mkSkip()">取消</button></div><p id="mkMsg" class="msg"></p>`;
+    $('modal').style.display = 'flex';
+    let t0 = 0, ms = 0;
+    const pad = $('mkPad');
+    const down = e => { t0 = Date.now(); pad.style.background = '#fde8e8'; e.preventDefault(); };
+    const up = () => { if (t0) { ms = Date.now() - t0; t0 = 0; pad.style.background = '#fff'; pad.innerHTML = '<span class="hint">按压 ' + ms + ' ms（≥800ms 有效）</span>'; } };
+    pad.addEventListener('mousedown', down); pad.addEventListener('touchstart', down);
+    window.addEventListener('mouseup', up); pad.addEventListener('touchend', up);
+    window.mkSkip = () => { closeModal(); resolve(null); };
+    window.mkDone = async () => {
+      if (ms < 800) { $('mkMsg').className = 'msg err'; $('mkMsg').textContent = '按压不足0.8秒：请重新按压'; return; }
+      const cv = document.createElement('canvas'); cv.width = 400; cv.height = 200;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 400, 200);
+      ctx.strokeStyle = '#b00'; ctx.lineWidth = 2;
+      for (let i = 1; i <= 5; i++) { ctx.beginPath(); ctx.ellipse(200, 90, 18 * i, 24 * i, 0, 0, Math.PI * 2); ctx.stroke(); }
+      ctx.fillStyle = '#333'; ctx.font = '12px sans-serif';
+      ctx.fillText('数字指印标记（符号性·非指纹纹路） 按压' + ms + 'ms ' + new Date().toISOString(), 20, 185);
+      const blob = await new Promise(r2 => cv.toBlob(r2, 'image/png'));
+      const fd = new FormData(); fd.append('file', blob, 'printmark.png');
+      const r = await fetch('/api/evidence', { method: 'POST', headers: { 'Authorization': 'Bearer ' + TOKEN }, body: fd });
+      const j = await r.json(); if (!r.ok) { $('mkMsg').className = 'msg err'; $('mkMsg').textContent = j.error; return; }
+      closeModal(); resolve({ name: '数字指印标记', hash: j.hash });
+    };
+  });
 }
 async function upEv(inp, name) {
   const f = $(inp).files[0]; if (!f) return null;
@@ -2103,12 +2147,16 @@ async function sgSubmit() {
   try {
     const m = $('sgMethod').value;
     const doc = await upEv('sgDoc', '待签署文件');
-    const payload = { docType: $('sgType').value, docRef: $('sgRef').value, docVersion: $('sgVer').value || (doc ? doc.hash.slice(0, 12) : ''), docHash: doc?.hash || '', method: m, opinion: 'Approve', signatureHash: '', certRef: $('sgCert').value, consent: m === 'PrintImage' ? $('sgConsent').checked : false };
+    const payload = { docType: $('sgType').value, docRef: $('sgRef').value, docVersion: $('sgVer').value || (doc ? doc.hash.slice(0, 12) : ''), docHash: doc?.hash || '', method: m, opinion: 'Approve', signatureHash: '', certRef: $('sgCert').value, consent: (m === 'PrintImage' || m === 'PrintMark') ? $('sgConsent').checked : false, route: $('sgRoute').value };
     let evidence = doc ? [doc] : [];
     if (m === 'Handwrite') {
       const sig = await signPad({ doc: payload.docType + ' ' + payload.docRef, opinion: '确认签署' });
       if (!sig) throw new Error('已跳过签名：手写签名方式不可跳过');
       payload.signatureHash = sig.hash; evidence.push(sig);
+    } else if (m === 'PrintMark') {
+      const mk = await markPad();
+      if (!mk) throw new Error('已取消指印标记');
+      payload.signatureHash = mk.hash; evidence.push(mk);
     } else if (m === 'PrintImage' || m === 'PaperPrint') {
       const pr = await upEv('sgPrint', m === 'PrintImage' ? '数字指印图像' : '纸面手印归档');
       if (!pr) throw new Error('须上传指印/手印图像');

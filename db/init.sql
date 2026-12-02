@@ -720,6 +720,23 @@ CREATE TABLE IF NOT EXISTS proj.passkey_credentials (
     sign_count BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL
 );
+-- 1.7.1 两条签署路线：Internal 内部确认签署 / Formal 正式法律文件签署（签署后文件锁定+版本留存）
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'Internal';
+UPDATE proj.sign_records SET route='Formal' WHERE doc_type IN ('Resolution','SealUsage') AND route='Internal';
+CREATE TABLE IF NOT EXISTS proj.signed_docs (
+    doc_ref TEXT NOT NULL, doc_version TEXT NOT NULL,
+    doc_hash TEXT NOT NULL, route TEXT NOT NULL DEFAULT 'Formal',
+    locked BOOLEAN NOT NULL DEFAULT TRUE, locked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL, source_event_id UUID NOT NULL,
+    PRIMARY KEY (doc_ref, doc_version)
+);
+GRANT SELECT, INSERT, UPDATE ON proj.signed_docs TO equi_app;
+-- 历史库幂等补档：正式路线签署文件锁定（与重放规则一致：首签事件时间/源事件）
+INSERT INTO proj.signed_docs(doc_ref,doc_version,doc_hash,route,locked,locked_at,created_at,source_event_id)
+SELECT DISTINCT ON (doc_ref,doc_version) doc_ref,doc_version,doc_hash,route,TRUE,created_at,created_at,source_event_id
+FROM proj.sign_records WHERE route='Formal' AND COALESCE(doc_hash,'')<>'' AND COALESCE(doc_ref,'')<>'' AND COALESCE(doc_version,'')<>''
+ORDER BY doc_ref,doc_version,created_at
+ON CONFLICT (doc_ref,doc_version) DO NOTHING;
 GRANT SELECT, INSERT, UPDATE, DELETE ON proj.seals TO equi_app;
 GRANT SELECT, INSERT, UPDATE ON proj.seal_usages TO equi_app;
 GRANT SELECT, INSERT, UPDATE ON proj.sign_records TO equi_app;
