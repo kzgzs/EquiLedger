@@ -109,6 +109,25 @@ public static class Endpoints
             return Results.Json(new { id, svg });
         });
 
+        // 1.8.2 授权矩阵：员工仅本人数据＋治理公示；敏感业务读集中拦截（端点×角色矩阵见本地 授权矩阵.md）
+        var empDenied = new[] { "/api/dashboard", "/api/cap", "/api/events", "/api/calcs", "/api/dividends", "/api/rules", "/api/ledger", "/api/chart", "/api/vouchers", "/api/reports", "/api/trial-balance", "/api/arap", "/api/assets", "/api/stock", "/api/equipment", "/api/production", "/api/resource-plan", "/api/purchase", "/api/loans", "/api/tax-returns", "/api/tax-return", "/api/notify-groups", "/api/notify-logs", "/api/complaints", "/api/devices", "/api/scan-packets", "/api/scan-logs", "/api/scan-reviews", "/api/quality", "/api/logistics", "/api/piece-records", "/api/ip-rights", "/api/ip-detail", "/api/intangibles", "/api/employees", "/api/payroll", "/api/contracts", "/api/seals", "/api/signed-docs", "/api/verify", "/api/esop-plans", "/api/esop-dividends" };
+        app.Use(async (ctx, next) =>
+        {
+            var tok = ctx.Request.Headers.Authorization.ToString();
+            if (tok.StartsWith("Bearer ") && ctx.Request.Path.StartsWithSegments("/api"))
+            {
+                await using var mc = db.App();
+                var rr = await mc.Rows("SELECT a.role FROM proj.sessions s JOIN proj.accounts a ON a.user_id=s.user_id WHERE s.token=@t", ("t", tok[7..]));
+                if (rr.Count > 0 && Pg.S(rr[0]["role"]) == "Employee" && empDenied.Any(p => ctx.Request.Path.StartsWithSegments(p)))
+                {
+                    ctx.Response.StatusCode = 403;
+                    await ctx.Response.WriteAsJsonAsync(new { error = "无权访问：员工仅可读取本人数据与治理公示（决议/待办/通知/法务库/本人档案）" });
+                    return;
+                }
+            }
+            await next();
+        });
+
         app.MapGet("/api/me", async (HttpRequest req) =>
         {
             var c = await Auth(req, db);
@@ -1020,8 +1039,14 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
             await using var conn = db.App();
-            return Results.Json(JRows(await conn.Rows(@"SELECT e.*, (SELECT MAX(period) FROM proj.payroll_lines pl WHERE pl.employee_id=e.employee_id) AS last_paid_period
-                FROM proj.employees e ORDER BY e.employee_id")));
+            var rows = JRows(await conn.Rows(@"SELECT e.*, (SELECT MAX(period) FROM proj.payroll_lines pl WHERE pl.employee_id=e.employee_id) AS last_paid_period
+                FROM proj.employees e ORDER BY e.employee_id"));
+            // 1.8.2 敏感个人信息脱敏：非操作员/监事仅见掩码（银行/社保/身份证）
+            if (c.Role is not ("Operator" or "Supervisor"))
+                foreach (var r in rows)
+                    foreach (var k in new[] { "bank_account", "social_account", "id_number" })
+                        if (r.TryGetValue(k, out var v) && v is string s && s.Length > 8) r[k] = s[..4] + "****" + s[^4..];
+            return Results.Json(rows);
         });
 
         // ---------- 法务库（关键词检索；条目=系统预置+事件新增，均可验真） ----------
@@ -1430,6 +1455,7 @@ public static class Endpoints
             var idn = Pg.S(ar["id_number"]);
             var masked = idn.Length >= 10 ? idn[..6] + "********" + idn[^4..] : idn;
             var bank = Pg.S(ar["bank_account"]);
+            if (!isSelf && c.Role is not ("Operator" or "Supervisor")) bank = bank.Length > 8 ? bank[..4] + "****" + bank[^4..] : "****";
             return Results.Json(new
             {
                 archive = JRow(ar),
