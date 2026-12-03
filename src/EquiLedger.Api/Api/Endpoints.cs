@@ -1517,6 +1517,13 @@ public static class Endpoints
         });
 
         // ---------- 1.7.0 统一签署体系：印章与电子签章管理 + 签署档案 + Passkey 本地生物验证 ----------
+        // 1.8.1 外部签章适配层状态（预留未接入明示）
+        app.MapGet("/api/esign/status", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            return Results.Json(EquiLedger.Engine.SignProvider.Status());
+        });
         app.MapGet("/api/seals", async (HttpRequest req) =>
         {
             var c = await Auth(req, db);
@@ -1711,7 +1718,18 @@ public static class Endpoints
                 if (!ok) return Deny("本地生物验证断言验签未通过");
                 var payload = (JsonObject)(body["payload"]?.DeepClone() ?? new JsonObject());
                 payload["method"] = "LocalBio"; payload["bioVerified"] = true; payload["credentialId"] = credId; payload["role"] = c.Role;
-                var draft = new EventStore.Draft("SignatureRecorded", c.UserId, null,
+                // 1.8.1 断言证据入链：三件套+challenge+公钥+rpId 随事件保存，验真可离线复验签
+                payload["assertionAuthData"] = body["authenticatorData"]?.GetValue<string>() ?? "";
+                payload["assertionClientData"] = body["clientDataJSON"]?.GetValue<string>() ?? "";
+                payload["assertionSig"] = body["signature"]?.GetValue<string>() ?? "";
+                payload["assertionChallenge"] = ch;
+                payload["pubkeyB64"] = Pg.S(cr[0]["public_key"]);
+                payload["rpId"] = req.Host.Host;
+                if ((payload["signatureHash"]?.GetValue<string>() ?? "") == "")
+                    payload["signatureHash"] = EquiLedger.Core.HashChain.Sha256($"{payload["assertionAuthData"]}|{payload["assertionClientData"]}|{payload["assertionSig"]}");
+                var et = body["eventType"]?.GetValue<string>() ?? "SignatureRecorded";
+                if (et is not ("SignatureRecorded" or "ResolutionVoted")) return Deny("eventType 仅支持 SignatureRecorded/ResolutionVoted");
+                var draft = new EventStore.Draft(et, c.UserId, null,
                     (JsonArray)(body["evidence"]?.DeepClone() ?? new JsonArray()), payload);
                 await Guard.Validate(conn, draft, c); var e = await store.Append(draft);
                 return Results.Json(new { ok = true, signId = "SG" + e.EventId.ToString("N")[..10] + c.UserId });

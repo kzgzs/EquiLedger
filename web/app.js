@@ -585,7 +585,7 @@ const RENDER = {
     $('tabBody').innerHTML = `<h2>审计与验真</h2>
     <div class="panel m-card"><span>商业授权 ${tag(licCn, { 授权有效: 'ok', 离线宽限: 'warn', 未配置授权: 'dim' })} ${lic.enforce ? '<span class="tag warn">强制开</span>' : '<span class="tag dim">强制关</span>'}</span><span class="hint">${esc(lic.message)}${lic.expiresAt ? ' · 到期 ' + esc(String(lic.expiresAt).slice(0, 10)) : ''}</span></div>
     <button onclick="doVerify()">一键验真（哈希链 + 签名 + 全量复算比对）</button>
-    <button class="blue" onclick="exportPkg()">导出司法证据包</button>
+    <button class="blue" onclick="exportPkg()">导出证据包（司法友好格式）</button>
     ${ME.role === 'Operator' || ME.role === 'Supervisor' ? '<button class="ghost" onclick="doAnchor()">链头锚定</button>' : ''}
     <div id="verifyResult"></div>`;
   },
@@ -631,7 +631,7 @@ async function vote() {
     const payload = { resolutionNo: $('voteNo').value, approve: v === 'true', abstain: v === 'abstain', role: ME.role };
     if (ME.partyId) payload.partyId = ME.partyId;
     let evidence = [];
-    if (v === 'true') { const sig = await signPad({ doc: '决议 ' + $('voteNo').value, opinion: '赞成' }); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    if (v === 'true') { const sig = await signPad({ doc: '决议 ' + $('voteNo').value, opinion: '赞成' }); if (sig) { if (sig.method === 'LocalBio') { await api('/api/sign/localbio', 'POST', Object.assign({ eventType: 'ResolutionVoted', payload, evidence: [] }, sig.bio)); $('voteMsg').className = 'msg ok'; $('voteMsg').textContent = '表决已入链（Passkey 本人断言签署）'; openTab('res'); return; } evidence = [sig]; payload.signatureHash = sig.hash; } }
     const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     $('voteMsg').className = 'msg ok'; $('voteMsg').textContent = '表决已入链：' + j.hash;
     openTab('res');
@@ -652,7 +652,7 @@ async function quickVote(no, approve) {
   try {
     const payload = { resolutionNo: no, partyId: ME.partyId, approve, role: ME.role };
     let evidence = [];
-    if (approve) { const sig = await signPad({ doc: '决议 ' + no, opinion: '赞成' }); if (sig) { evidence = [sig]; payload.signatureHash = sig.hash; } }
+    if (approve) { const sig = await signPad({ doc: '决议 ' + no, opinion: '赞成' }); if (sig) { if (sig.method === 'LocalBio') { await api('/api/sign/localbio', 'POST', Object.assign({ eventType: 'ResolutionVoted', payload, evidence: [] }, sig.bio)); alert('表决已入链（Passkey 本人断言签署）'); openTab(curTab); return; } evidence = [sig]; payload.signatureHash = sig.hash; } }
     const j = await api('/api/events', 'POST', { type: 'ResolutionVoted', payload, evidence });
     alert('表决已入链：' + j.hash.slice(0, 16) + '…');
     openTab(curTab);
@@ -1912,7 +1912,7 @@ function signPad(opts) {
     <canvas id="sigCanvas" width="560" height="180" style="border:1px solid var(--line);background:#fff;touch-action:none;max-width:100%"></canvas>
     <div class="row"><button class="ghost" onclick="sigClear()">清除后重新签署</button></div>
     <p class="hint">签署前需要本人再次验证身份</p>
-    <div class="row"><input id="sigPwd" type="password" placeholder="登录密码（本人再次验证）"><button onclick="sigDone()">确认签署</button><button class="ghost" onclick="sigSkip()">跳过签名</button></div>
+    <div class="row"><input id="sigPwd" type="password" placeholder="登录密码（本人再次验证）"><button onclick="sigDone()">确认签署</button><button class="ghost" onclick="sigBio()">本地生物(Passkey)签署</button><button class="ghost" onclick="sigSkip()">跳过签名</button></div>
     <p id="sigMsg" class="msg"></p></div>`;
     $('modal').style.display = 'flex';
     const cv = $('sigCanvas'); const ctx = cv.getContext('2d'); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#111';
@@ -1925,6 +1925,14 @@ function signPad(opts) {
     cv.addEventListener('touchstart', down); cv.addEventListener('touchmove', move); cv.addEventListener('touchend', up);
     window.sigClear = () => { ctx.clearRect(0, 0, cv.width, cv.height); used = false; };
     window.sigSkip = () => { closeModal(); resolve(null); };
+    window.sigBio = async () => {
+      try {
+        const o = await api('/api/passkey/auth-options');
+        const cred = await navigator.credentials.get({ publicKey: { challenge: WebAuthnB64ToBuf(o.publicKey.challenge), rpId: o.publicKey.rpId, allowCredentials: o.publicKey.allowCredentials.map(c => ({ type: 'public-key', id: WebAuthnB64ToBuf(c.id) })), userVerification: 'required', timeout: 60000 } });
+        const r = cred.response;
+        closeModal(); resolve({ method: 'LocalBio', bio: { credentialId: cred.id, authenticatorData: bufToB64url(r.authenticatorData), clientDataJSON: bufToB64url(r.clientDataJSON), signature: bufToB64url(r.signature), challengeKey: o.challengeKey } });
+      } catch (e) { $('sigMsg').className = 'msg err'; $('sigMsg').textContent = '本地生物签署失败：' + e.message; }
+    };
     window.sigDone = async () => {
       if (!used) { $('sigMsg').className = 'msg err'; $('sigMsg').textContent = '请先手写签名'; return; }
       try { await api('/api/session/verify', 'POST', { password: $('sigPwd').value }); }
@@ -2015,6 +2023,7 @@ async function renderSeals() {
   <p class="hint"><b>路线二·正式法律文件的可靠电子签署</b>：股东会/董事会/监事会决议、正式合同、股权转让、重大授权等。支持可靠电子签名、手机手写签名、按手印图像/采集附件（补充签署材料）、公司依法制作和授权使用的电子印章；电子签名认证及文件完整性校验、签署时间/身份/文件哈希/验证记录、多人依次或同时签署、签署后文件锁定和版本留存。正式文件建议接入依法设立的电子认证服务及合规电子签章服务；符合《电子签名法》第十三条条件的可靠电子签名与手写签名或者盖章具有同等法律效力。《民法典》第四百九十条：合同书形式订立合同，当事人签名、盖章或者按指印均可作为合同成立方式。</p>
   <p class="hint"><b>技术区分（重要）</b>：手机屏幕手写签名、留下指印图像、手机指纹识别是三种不同技术。普通手机触摸屏不能直接读取指纹纹路，手指在屏幕滑动只形成手写轨迹，并非真正指纹图像；屏幕"数字指印标记"为符号性按压标记。如需真实指印，请纸面按印后拍照上传，或使用适配的指纹采集设备。</p></div>
   <p class="hint">电子印章不是上传一张红色公章图片随意贴到PDF：本系统印章须登记申请及制作资料、证书与有效期、授权人员、使用范围与限制，启用与撤销经线上决议，每次盖章凭使用审批决议留痕并可查验。<b>具备法律效力的可靠电子签名/合规电子印章须接入依法设立的第三方认证/印章服务（接口预留）；当前系统提供哈希链存证、证书留痕与签署档案，属存证级而非替代合规服务。</b></p>
+  <p class="hint">签署模式明示：事件层签名为<b>托管代签</b>（服务端密钥代签，生产应接 CA/硬件密钥）；手写/Passkey 断言/指印为<b>本人签署意愿证据</b>（Passkey 断言已入链、验真可离线复验）；对外具司法效力的签署须接入 e签宝/法大大/契约锁（适配层预留，当前未接入）。</p>
   <p class="hint"><b>生物识别隐私：</b>指纹/面容属敏感个人信息。手机指纹验证优先使用操作系统本地生物识别或 Passkey，生物特征全程留在设备安全区，系统仅存公钥与断言验签结果，不收集/不保存原始指纹模板。确需采集指印图像的，须明确告知用途并取得单独同意（签署时勾选），图像哈希入链、原件受限访问。</p>
   <div class="panel"><h3>签署类型对应表</h3>${table([['t', '签署类型'], ['w', 'EquiLedger 实现方式'], ['s', '状态']], SIGN_MATRIX.map(r => ({ t: r[0], w: r[1], s: r[2] })), { s: v => tag(v, { '已实现': 'ok', '服务预留': 'warn', '流程已实现·合规服务预留': 'warn' }) })}</div>
   <div class="panel"><h3>印章登记簿</h3>${ss.length ? table([['seal_id', '印章号'], ['name', '名称'], ['kind', '类别'], ['status', '状态'], ['cert_issuer', '证书机构'], ['cert_serial', '证书序列号'], ['valid', '有效期'], ['au', '授权人员'], ['scope', '使用范围/限制'], ['op', '操作']], ss.map(s => ({ ...s, valid: (s.cert_valid_from || '') + ' ~ ' + (s.cert_valid_to || ''), au: (typeof s.authorized_users === 'string' ? JSON.parse(s.authorized_users || '[]') : s.authorized_users || []).join('、'), scope: (s.scope || '') + ' / ' + (s.restrictions || '') })),

@@ -732,6 +732,13 @@ CREATE TABLE IF NOT EXISTS proj.passkey_credentials (
 -- 1.7.1 两条签署路线：Internal 内部确认签署 / Formal 正式法律文件签署（签署后文件锁定+版本留存）
 ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS route TEXT NOT NULL DEFAULT 'Internal';
 UPDATE proj.sign_records SET route='Formal' WHERE doc_type IN ('Resolution','SealUsage') AND route='Internal';
+-- 1.8.1 个人签署证据可复验：Passkey 断言三件套+challenge+公钥+rpId 随事件入链，验真可离线复验签
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS assertion_authdata TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS assertion_clientdata TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS assertion_sig TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS assertion_challenge TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS pubkey_b64 TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.sign_records ADD COLUMN IF NOT EXISTS rp_id TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS proj.signed_docs (
     doc_ref TEXT NOT NULL, doc_version TEXT NOT NULL,
     doc_hash TEXT NOT NULL, route TEXT NOT NULL DEFAULT 'Formal',

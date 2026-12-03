@@ -406,6 +406,7 @@ public static class Guard
                     break;
                 case "ReliableESign":
                     if (Ps("certRef") == "") throw new GuardException("CertRequired", "正式电子签名须关联具备资质的第三方认证服务证书（接口预留，当前仅证书留痕）");
+                    if (!EquiLedger.Engine.SignProvider.Configured) throw new GuardException("EsignNotConfigured", "可靠电子签名须接入第三方签章服务（EQUI_ESIGN_PROVIDER），当前适配层预留未接入");
                     break;
                 case "CompanySeal":
                     throw new GuardException("RoleDenied", "公司电子盖章须走印章使用审批流程（SealStamped），不得直接留痕");

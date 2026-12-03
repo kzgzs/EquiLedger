@@ -247,11 +247,14 @@ public static partial class Projection
         {
             entry["signatureHash"] = sig; // 线上手写签名哈希入链（签名图存依据库）
             // 1.7.0 统一签署档案：签名与用户/签署身份/文件版本/签署时间关联
-            await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,method,opinion,signature_hash,consent,route,created_at,source_event_id)
-                VALUES(@s,@u,@r,'Resolution',@d,@v,'Handwrite',@o,@h,FALSE,'Formal',@at,@e) ON CONFLICT (sign_id) DO NOTHING",
+            await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,method,opinion,signature_hash,consent,route,assertion_authdata,assertion_clientdata,assertion_sig,assertion_challenge,pubkey_b64,rp_id,created_at,source_event_id)
+                VALUES(@s,@u,@r,'Resolution',@d,@v,@m,@o,@h,FALSE,'Formal',@aa,@ac,@as,@ach,@pk,@rp,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
                 ("s", "SG" + c.Evt.EventId.ToString("N")[..10] + actor), ("u", actor),
                 ("r", (object?)c.P["role"]?.GetValue<string>() ?? DBNull.Value), ("d", no),
                 ("v", Pg.S(res["source_event_id"])), ("o", abstain ? "Abstain" : approve ? "Approve" : "Reject"),
+                ("m", c.Ps("method") != "" ? c.Ps("method") : "Handwrite"),
+                ("aa", c.Ps("assertionAuthData")), ("ac", c.Ps("assertionClientData")), ("as", c.Ps("assertionSig")),
+                ("ach", c.Ps("assertionChallenge")), ("pk", c.Ps("pubkeyB64")), ("rp", c.Ps("rpId")),
                 ("h", sig), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
         }
         votes.Add(entry);

@@ -94,13 +94,15 @@ public static partial class Projection
         var m = c.Ps("method");
         var dt = c.Ps("docType");
         var route = c.Ps("route") != "" ? c.Ps("route") : (dt is "Resolution" or "SealUsage" ? "Formal" : "Internal");
-        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,credential_id,route,created_at,source_event_id)
-            VALUES(@s,@u,@r,@dt,@d,@v,@h,@m,@o,@sh,@cr,@co,@ci,@ro,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
+        await c.Exec(@"INSERT INTO proj.sign_records(sign_id,user_id,role_at_sign,doc_type,doc_ref,doc_version,doc_hash,method,opinion,signature_hash,cert_ref,consent,credential_id,route,assertion_authdata,assertion_clientdata,assertion_sig,assertion_challenge,pubkey_b64,rp_id,created_at,source_event_id)
+            VALUES(@s,@u,@r,@dt,@d,@v,@h,@m,@o,@sh,@cr,@co,@ci,@ro,@aa,@ac,@as,@ach,@pk,@rp,@at,@e) ON CONFLICT (sign_id) DO NOTHING",
             ("s", "SG" + c.Evt.EventId.ToString("N")[..10] + c.Evt.ActorId), ("u", c.Evt.ActorId),
             ("r", (object?)c.P["role"]?.GetValue<string>() ?? DBNull.Value), ("dt", dt),
             ("d", c.Ps("docRef")), ("v", c.Ps("docVersion")), ("h", c.Ps("docHash")), ("m", m),
             ("o", c.Ps("opinion")), ("sh", c.Ps("signatureHash")), ("cr", c.Ps("certRef")),
             ("co", c.Pb("consent")), ("ci", (object?)c.P["credentialId"]?.GetValue<string>() ?? DBNull.Value),
+            ("aa", c.Ps("assertionAuthData")), ("ac", c.Ps("assertionClientData")), ("as", c.Ps("assertionSig")),
+            ("ach", c.Ps("assertionChallenge")), ("pk", c.Ps("pubkeyB64")), ("rp", c.Ps("rpId")),
             ("ro", route), ("at", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
         await LockSignedDoc(c, route);
         c.Impact($"签署留痕：{c.Evt.ActorId} 以{SignMethodCn(m)}签署 {dt} {c.Ps("docRef")}（版本 {c.Ps("docVersion")}·路线 {(route == "Formal" ? "正式法律文件" : "内部确认")}）；签名/文件哈希入链，签署身份与时间关联");

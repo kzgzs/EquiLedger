@@ -2,6 +2,7 @@
 // 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
 // 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
 using System.Text.Json.Nodes;
+using EquiLedger.Api;
 using EquiLedger.Core;
 using EquiLedger.Storage;
 using Npgsql;
@@ -95,6 +96,15 @@ public class Verifier
                 await LegalSeed.EnsureAsync(tmpDb);
                 await using var prod = _db.Owner();
                 await using var tmpc = tmpDb.Owner();
+                // 1.8.1 个人签署证据复验：链内 Passkey 断言三件套＋公钥/challenge/rpId 离线复验签
+                foreach (var sr in await tmpc.Rows("SELECT assertion_authdata,assertion_clientdata,assertion_sig,assertion_challenge,pubkey_b64,rp_id FROM proj.sign_records WHERE assertion_sig<>''"))
+                {
+                    var cd = WebAuthn.FromB64Url(Pg.S(sr["assertion_clientdata"]));
+                    var origin = JsonNode.Parse(System.Text.Encoding.UTF8.GetString(cd))!["origin"]?.GetValue<string>() ?? "";
+                    if (!WebAuthn.VerifyAssertion(WebAuthn.FromB64Url(Pg.S(sr["assertion_authdata"])), cd,
+                        WebAuthn.FromB64Url(Pg.S(sr["assertion_sig"])), Pg.S(sr["pubkey_b64"]), Pg.S(sr["assertion_challenge"]), origin, Pg.S(sr["rp_id"])))
+                    { sigOk = false; chainErrors.Add("个人签署证据复验失败（sign_records Passkey 断言）"); }
+                }
                 foreach (var t in Tables)
                 {
                     var a = await prod.Rows($"SELECT * FROM proj.{t}");
