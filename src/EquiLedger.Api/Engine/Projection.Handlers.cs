@@ -640,6 +640,17 @@ public static partial class Projection
             var matched = false;
             if (refId != null && Guid.TryParse(refId, out var g))
                 matched = Convert.ToInt64(await c.Scalar("SELECT COUNT(*) FROM events.event_log WHERE event_id=@e", ("e", g))) > 0;
+            if (!matched)
+            {
+                // 1.9.0 自动匹配：同期间同金额 Bank 分录（流入=借/流出=贷），排除已匹配事件，按 id 取最早（重放确定）
+                var per = f["flowDate"]!.GetValue<string>()[..7];
+                var dir = f["direction"]!.GetValue<string>();
+                var cand = await c.Rows(@"SELECT source_event_id FROM proj.ledger WHERE account='Bank' AND period=@p
+                    AND ((@d='In' AND debit=@a) OR (@d='Out' AND credit=@a)) AND source_event_id IS NOT NULL
+                    AND source_event_id NOT IN (SELECT matched_event FROM proj.bank_flows WHERE matched_event IS NOT NULL) ORDER BY id LIMIT 1",
+                    ("p", per), ("d", dir), ("a", f["amount"]!.GetValue<decimal>()));
+                if (cand.Count > 0) { refId = Pg.S(cand[0]["source_event_id"]); matched = true; }
+            }
             var status = matched ? "Matched" : "UnmatchedException";
             await c.Exec("INSERT INTO proj.bank_flows(flow_id,direction,counterparty,amount,flow_date,matched_event,status,source_event_id) VALUES(@f,@d,@cp,@a,@dt,@m,@s,@e) ON CONFLICT DO NOTHING",
                 ("f", f["flowId"]!.GetValue<string>()), ("d", f["direction"]!.GetValue<string>()), ("cp", f["counterparty"]!.GetValue<string>()),
@@ -649,7 +660,7 @@ public static partial class Projection
                 await c.Todo("BankException", $"流水异常待查：{f["counterparty"]!.GetValue<string>()} {f["amount"]!.GetValue<decimal>()} 元无业务事件匹配（防体外循环）",
                     new JsonObject { ["flow"] = f.DeepClone() }, idSuffix: f["flowId"]!.GetValue<string>());
         }
-        c.Impact("银行流水导入完成，未匹配流水已挂异常待查");
+        c.Impact("银行流水导入完成：指定/自动匹配入链，未匹配流水挂异常待查（防体外循环）");
     }
 
     private static async Task PeriodClosed(ApplyCtx c)

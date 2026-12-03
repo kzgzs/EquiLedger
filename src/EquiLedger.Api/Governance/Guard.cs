@@ -879,6 +879,16 @@ public static class Guard
                     if (Pd("amount") != Pg.D(vd[0]["amount"])) throw new GuardException("AmountMismatch", "支付额须等于宣告额");
                     break;
                 }
+            case "PeriodClosed":
+                {
+                    // 1.9.0 结账前置：试算平衡＋当期银行流水异常清零，否则拒绝结账
+                    var per = Ps("period");
+                    var diff = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(debit),0)-COALESCE(SUM(credit),0) FROM proj.ledger WHERE period=@p", ("p", per)));
+                    if (diff != 0) throw new GuardException("CloseUnbalanced", $"期间 {per} 试算不平衡（借-贷={diff}），不得结账");
+                    var un = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.bank_flows WHERE status='UnmatchedException' AND to_char(flow_date,'YYYY-MM')=@p", ("p", per)));
+                    if (un > 0) throw new GuardException("CloseBankException", $"期间 {per} 尚有 {un} 条银行流水异常未处理，不得结账");
+                    break;
+                }
             case "DeviceRegistered":
                 {
                     if (Ps("adapter") is not ("usb" or "serial" or "network" or "sdk" or "camera")) throw new GuardException("BadParams", "适配器须为 usb/serial/network/sdk/camera（统一接入协议，不绑定品牌）");
