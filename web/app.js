@@ -1196,6 +1196,46 @@ function evAddRow(p) {
   const cols = ARR_COLS[p.split('.').pop()] || [['materialId', 'str'], ['qty', 'num']];
   box.insertAdjacentHTML('beforeend', evArrRow(p, {}, cols));
 }
+// 银行流水 CSV 导入：本机解析成明细行，无需任何手工录入（金额可带千分位/货币符号）
+function evCsvSplit(line) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',' || ch === '\t') { out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur); return out.map(s => s.trim());
+}
+function evImportFlows() {
+  const f = $('bankCsv'); if (!f || !f.files[0]) return alert('请先选择 CSV 文件');
+  const rd = new FileReader();
+  rd.onload = () => {
+    const lines = String(rd.result).replace(/^\uFEFF/, '').split(/\r?\n/).filter(x => x.trim() !== '');
+    if (!lines.length) return alert('文件为空');
+    const rows = lines.map(evCsvSplit);
+    const head = rows[0].map(x => x.toLowerCase());
+    const ai = head.findIndex(x => ['金额', 'amount'].includes(x));
+    if (ai < 0) return alert('未找到“金额”列，请确认表头：流水号,收/支,对方,金额,日期');
+    const idx = (names, d) => { const i = head.findIndex(x => names.includes(x)); return i < 0 ? d : i; };
+    const iId = idx(['流水号', 'flowid'], 0), iDir = idx(['收/支', '收支', 'direction'], 1),
+      iCp = idx(['对方', '对方户名', 'counterparty'], 2), iDt = idx(['日期', '流水日期', 'flowdate'], 4),
+      iRef = idx(['关联事件', 'refeventid'], -1);
+    const box = document.querySelector('#evFields [data-arr="flows"] .arrrows');
+    const cols = ARR_COLS.flows; let n = 0;
+    rows.slice(1).forEach(r => {
+      const amt = Number(String(r[ai] || '').replace(/[^0-9.\-]/g, ''));
+      if (!r.length || isNaN(amt)) return;
+      const dirRaw = (r[iDir] || '').toLowerCase();
+      const dir = /收|in|credit|贷/.test(dirRaw) ? 'In' : 'Out';
+      const row = { flowId: r[iId] || ('F' + (n + 1)), direction: dir, counterparty: r[iCp] || '', amount: amt, flowDate: r[iDt] || '', refEventId: iRef >= 0 ? (r[iRef] || null) : null };
+      box.insertAdjacentHTML('beforeend', evArrRow('flows', row, cols)); n++;
+    });
+    alert(`已导入 ${n} 行流水（请核对后再提交，提交即入链且不可改）`);
+  };
+  rd.readAsText(f.files[0], 'utf-8');
+}
 function evObj(o, prefix) {
   let h = '';
   for (const [k, v] of Object.entries(o)) {
@@ -1203,7 +1243,7 @@ function evObj(o, prefix) {
     if (Array.isArray(v)) {
       if (v.length && typeof v[0] === 'object') {
         const cols = Object.entries(v[0]).map(([kk, vv]) => [kk, typeof vv === 'number' ? 'num' : typeof vv === 'boolean' ? 'bool' : 'str']);
-        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows">${v.map(r => evArrRow(p, r, cols)).join('')}</div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button></div>`;
+        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows">${v.map(r => evArrRow(p, r, cols)).join('')}</div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button>` + (p === 'flows' ? `<div class="row"><input type="file" id="bankCsv" accept=".csv,text/csv"><button class="ghost" onclick="evImportFlows()">导入银行流水 CSV</button><span class="hint">表头：流水号,收/支,对方,金额,日期[,关联事件]；收/支填 In/Out 或 收/支</span></div>` : '') + `</div>`;
       } else if (ARR_COLS[k] && !v.length) {
         h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows"></div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button></div>`;
       } else {
