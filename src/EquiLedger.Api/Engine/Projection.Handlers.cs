@@ -900,6 +900,13 @@ public static partial class Projection
         c.Impact($"注资闭环：到账 {amount} 与入股合同匹配 → Cap Table 更新 → 印花税 {stamp} → 工商待办，全链路自动联动");
     }
 
+    private static async Task AccountRoleGranted(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.accounts SET role=@r WHERE user_id=@u", ("r", c.Ps("role")), ("u", c.Ps("userId")));
+        await c.Exec("DELETE FROM proj.sessions WHERE user_id=@u", ("u", c.Ps("userId")));
+        c.Impact($"角色授予 {c.Ps("userId")} → {c.Ps("role")}（自愿入股/公司邀请＋董事/股东线上决议，操作员执行；旧会话即刻失效）");
+    }
+
     private static async Task AccountAdded(ApplyCtx c)
     {
         // 设立后新增成员（股东/董事/董事长/监事等）：决议驱动+实名制；密码/操作密码由本人经邀请链接自设，操作员不可知；股权另行走 ShareSubscription

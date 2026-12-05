@@ -44,7 +44,7 @@ public static class Guard
         "IpCapitalized", "IpDisposed", "EsopGranted", "EsopExited", "VirtualDividendPaid",
         "InvestmentMade", "CompanyInfoChanged",
         "HandoverStarted", "HandoverCompleted", "ProfileIdentityUpdated", "EmergencyCompleted", "EmergencyContactUpdated",
-        "ArchiveIdentityUpdated"
+        "ArchiveIdentityUpdated", "AccountRoleGranted"
     };
     /// <summary>独资类主体：老板即唯一股东/经营者，向导默认仅操作员+监事；后续入股另行走增资事件。</summary>
     public static readonly HashSet<string> SoloTypes = new() { "一人有限责任公司", "个人独资企业", "个体工商户" };
@@ -132,8 +132,26 @@ public static class Guard
         if (t == "AccountAdded")
         {
             ValidateIdentity(p);
+            // 1.9.1 员工/部门主管无系统账号与登录入口；仅治理角色可经决议开通
+            if (Ps("role") is not ("Shareholder" or "Director" or "Chairman" or "Supervisor" or "BackupOperator" or "Admin"))
+                throw new GuardException("RoleForbidden", "员工/部门主管无系统账号与登录入口：须自愿入股或公司邀请，经董事/股东线上决议后由操作员开通治理角色账号");
             if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE username=@u", ("u", Ps("username")))) > 0)
                 throw new GuardException("DuplicateAccount", "登录名已存在");
+        }
+
+        // 1.9.1 角色授予（自愿入股/公司邀请）：操作员执行＋董事/股东线上决议（HR 类）自验，一次决议一次执行
+        if (t == "AccountRoleGranted")
+        {
+            var ar0 = await conn.Rows("SELECT role FROM proj.accounts WHERE user_id=@u", ("u", d.ActorId));
+            if (ar0.Count == 0 || Pg.S(ar0[0]["role"]) != "Operator") throw new GuardException("RoleDenied", "角色授予仅操作员执行");
+            if (Ps("role") is not ("Shareholder" or "Director" or "Chairman" or "Supervisor" or "BackupOperator"))
+                throw new GuardException("RoleForbidden", "仅可授予治理角色（股东/董事/董事长/监事/后备操作员）");
+            if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.accounts WHERE user_id=@u", ("u", Ps("userId")))) == 0)
+                throw new GuardException("NoAccount", "账号不存在");
+            var rr = await conn.Rows("SELECT passed,consumed,kind FROM proj.resolutions WHERE resolution_no=@r", ("r", d.ResolutionNo ?? ""));
+            if (d.ResolutionNo is null || rr.Count == 0 || !(bool)rr[0]["passed"]! || (bool)rr[0]["consumed"]! || Pg.S(rr[0]["kind"]) != "HR")
+                throw new GuardException("NoResolution", "角色授予须董事/股东会已通过的线上决议（HR 类），监事会决议不可授予");
+            return;
         }
 
         if (t == "CompanyFounded")

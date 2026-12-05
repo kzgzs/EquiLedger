@@ -23,6 +23,8 @@ public static class Endpoints
         var rows = await conn.Rows(@"SELECT a.user_id,a.role,a.party_id,a.enabled,a.frozen,s.last_seen FROM proj.sessions s
             JOIN proj.accounts a ON a.user_id=s.user_id WHERE s.token=@t", ("t", token));
         if (rows.Count == 0) return null;
+        // 1.9.1 员工/部门主管无系统登录入口：既有员工会话一律失效
+        if (Pg.S(rows[0]["role"]) == "Employee") return null;
         // 1.7.2 空闲自动退出：30分钟无操作会话失效（刷新页面也不会恢复登录态）
         if (DateTime.UtcNow - (DateTime)rows[0]["last_seen"]! > TimeSpan.FromMinutes(30))
         {
@@ -82,6 +84,8 @@ public static class Endpoints
                 return Results.Json(new { error = "失败次数过多，账号临时锁定10分钟" }, statusCode: 403);
             await using var conn = db.App();
             var rows = await conn.Rows("SELECT * FROM proj.accounts WHERE username=@u", ("u", username));
+            if (rows.Count > 0 && Pg.S(rows[0]["role"]) == "Employee")
+                return Results.Json(new { error = "员工/部门主管无系统登录入口：须自愿入股或公司邀请，经董事/股东线上决议后由操作员开通治理角色账号" }, statusCode: 403);
             if (rows.Count == 0 || Pg.S(rows[0]["status"]) == "Pending" || !Crypto.VerifyPassword(body["password"]?.GetValue<string>() ?? "", Pg.S(rows[0]["pwd_hash"])))
             {
                 var n = (Lockouts.TryGetValue(username, out var cur) ? cur.n : 0) + 1;

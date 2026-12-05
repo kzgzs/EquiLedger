@@ -70,7 +70,7 @@ const EVENT_CN = {
   DeviceRegistered: '采集设备注册', ScanPacketCreated: '业务包贴码', ScanAccepted: '扫码受理', ScanQuarantined: '扫码异常隔离',
   ScanReviewResolved: '扫码复核', QualityInspected: '质检登记', LogisticsScanned: '物流扫码', SalesScanned: '销售扫码',
   EmployeeShareSubscription: '员工入股', EmployeeShareGranted: '公司分股',
-  CompanyInfoChanged: '公司信息变更', OperatorHandover: '操作员移交', TodoCompleted: '待办办结', AccountAdded: '新增成员账号',
+  CompanyInfoChanged: '公司信息变更', OperatorHandover: '操作员移交', TodoCompleted: '待办办结', AccountAdded: '新增成员账号', AccountRoleGranted: '角色授予(入股/邀请决议)',
   ProfileContactUpdated: '个人联系方式更新', ProfileIdentityUpdated: '个人实名/账户资料更新', HandoverStarted: '操作员交接发起', HandoverAccepted: '交接接任确认', HandoverCancelled: '交接撤销', HandoverCompleted: '操作员交接完成',
   EmergencyRequested: '紧急接管申请', EmergencyReviewed: '紧急接管核验', EmergencyCompleted: '紧急接管完成', EmergencyContactUpdated: '紧急联系人变更',
   ArchiveCreated: '人员档案建档', ArchiveContactUpdated: '档案联系方式更新', ArchiveIdentityUpdated: '档案实名相片更新', ArchiveEmploymentUpdated: '档案雇佣信息变更',
@@ -727,7 +727,7 @@ async function evPost(type, payload, resNo, fileId, msgId) {
   return api('/api/events', 'POST', { type, resolutionNo: resNo || null, payload, evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op || undefined });
 }
 // 重要操作清单（与服务端 Guard.CriticalOps 同口径）：操作密码二次认证
-const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged', 'HandoverStarted', 'HandoverCompleted', 'ProfileIdentityUpdated', 'EmergencyCompleted', 'EmergencyContactUpdated']);
+const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountRoleGranted', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged', 'HandoverStarted', 'HandoverCompleted', 'ProfileIdentityUpdated', 'EmergencyCompleted', 'EmergencyContactUpdated']);
 function askOp() {
   return new Promise(res => {
     let d = document.getElementById('opModal');
@@ -1133,7 +1133,8 @@ const TEMPLATES = {
   OperatorHandover: { newOperatorUserId: 'backup-op' },
   TodoCompleted: { todoId: '待办编号' },
   LegalEntryAdded: { title: '事项名称（如：停车场收费纠纷应对）', keywords: '停车场 收费 纠纷', scenario: '什么情况下会遇到这件事', options: [{ label: '方案一', action: '具体怎么做', basis: '法律/政策依据' }], clauseTemplate: '可直接写入合同的条款文本（可空）' },
-  AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' }
+  AccountAdded: { username: 'newuser', displayName: '新成员', role: 'Shareholder', realName: '真实姓名', idNumber: '18位身份证号', partyId: 'newuser（股东填，与登录名一致）' },
+  AccountRoleGranted: { userId: 'alice', role: 'Shareholder', basis: '自愿入股/公司邀请＋董事/股东线上决议编号' }
 };
 // ---------- 操作员友好表单：模板自动生成中文输入项，全程无代码 ----------
 const PAY_CN = {

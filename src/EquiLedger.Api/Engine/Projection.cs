@@ -295,6 +295,7 @@ public static partial class Projection
             case "CompanyInfoChanged": await CompanyInfoChanged(c); break;
             case "LegalEntryAdded": await LegalEntryAdded(c); break;
             case "AccountAdded": await AccountAdded(c); break;
+            case "AccountRoleGranted": await AccountRoleGranted(c); break;
             case "AccountActivated": await AccountActivated(c); break;
             case "LoginPasswordReset": await LoginPasswordReset(c); break;
             case "OpSecretReset": await OpSecretReset(c); break;
