@@ -308,7 +308,7 @@ const RENDER = {
     const d = await api('/api/payroll');
     const emps = await api('/api/employees');
     const BANK = {}; emps.forEach(e => { BANK[e.employee_id] = (e.profile || {}).bankAccount || ''; });
-    let h = '<h2>薪酬（工资标准锁定 · 奖金是事件 · 股东与员工身份分账）</h2>';
+    let h = '<h2>薪酬（工资标准锁定 · 奖金是事件 · 股东与员工身份分账） <button class="ghost" onclick="printReport(\'薪酬报表\')">导出本页 PDF</button></h2>';
     if (d.detail) h += table([['employee_id', '员工'], ['period', '期间'], ['gross', '应发'], ['si_personal', '个人社保'], ['iit', '个税'], ['net', '实发'], ['bankAccount', '收款账号'], ['derivation', '推导单']],
       d.lines.map(l => Object.assign({}, l, { bankAccount: BANK[l.employee_id] || '待补' })),
       { gross: money, si_personal: money, iit: money, net: money, derivation: v => `<button class="ghost" onclick='showJson(${esc(JSON.stringify(v))})'>展开</button>` });
@@ -335,7 +335,9 @@ const RENDER = {
     const balTable = (arr) => table([['code', '科目码'], ['name', '科目'], ['balance', '余额']], arr, { balance: money });
     let h = `<h2>财务会计（科目·凭证·报表·往来）</h2>
     <div class="row"><input id="finPeriod" value="${esc(p)}" placeholder="YYYY-MM" style="width:110px"><button onclick="openTab('fin')">查询</button>
-    <span class="hint">凭证=账本按源事件归集（不重复建账）；三表=科目聚合；与治理事件链同源、可逐笔追溯</span></div>
+    <button class="ghost" onclick="printReport('财务报表（${esc(p)}）')">导出报表 PDF</button>
+    <span class="hint">凭证=账本按源事件归集（不重复建账）；三表=科目聚合；与治理事件链同源、可逐笔追溯。导出=打开打印视图，选“另存为 PDF”即可。</span></div>
+    <p class="hint">三张表怎么看：<b>资产负债表</b>=公司现在有多少家底（资产）、欠多少（负债）、股东剩多少（权益），三者必须相等；<b>利润表</b>=这段时间赚了多少（收入−费用=净利）；<b>现金流量表</b>=钱实际进出多少（利润≠现金，赊销有利润没现金）。数字不平会标红，先查“流水异常/试算平衡”待办再结账。</p>
     <h3>资产负债表（截至 ${esc(p)}） ${tag(bs.balanced ? '资产=负债+权益' : '不平衡！', { '资产=负债+权益': 'ok', '不平衡！': 'err' })}</h3>
     <div class="grid2"><div><h4>资产 ${money(bs.totalAssets)}</h4>${balTable(bs.assets)}</div><div><h4>负债 ${money(bs.totalLiabilities)}</h4>${balTable(bs.liabilities)}</div></div>
     <h4>权益 ${money(bs.totalEquity)}</h4>${balTable(bs.equity)}
@@ -657,6 +659,27 @@ async function quickVote(no, approve) {
     alert('表决已入链：' + j.hash.slice(0, 16) + '…');
     openTab(curTab);
   } catch (e) { alert(e.message); }
+}
+// 1.9.3 一键导出当前页报表为 PDF：打开打印视图（浏览器“另存为 PDF”），按钮/输入框自动隐藏，表头带期间与生成时间
+function printReport(title) {
+  const body = $('tabBody').innerHTML;
+  const w = window.open('', '_blank');
+  if (!w) return alert('浏览器拦截了弹窗，请允许本站弹窗后重试');
+  w.document.write(`<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+  body{font-family:"Microsoft YaHei",sans-serif;color:#111;margin:24px;font-size:13px}
+  h2{font-size:20px;margin:0 0 4px} h3{font-size:15px;border-bottom:1px solid #999;padding-bottom:3px;margin:18px 0 8px} h4{font-size:13px;margin:10px 0 4px}
+  table{border-collapse:collapse;width:100%;margin:6px 0} th,td{border:1px solid #888;padding:4px 8px;text-align:left;vertical-align:middle}
+  th{background:#eee} button,input[type=file],select{display:none!important} input{border:none;font-size:13px}
+  .tag{border:1px solid #888;border-radius:3px;padding:0 4px;font-size:11px} .hint{color:#555;font-size:12px}
+  .grid2{display:block} .panel,.m-card,.card{border:1px solid #bbb;padding:8px;margin:6px 0;page-break-inside:avoid}
+  .printhd{border-bottom:2px solid #333;padding-bottom:6px;margin-bottom:10px}
+  @media print{ .no-print{display:none} }
+  </style></head><body>
+  <div class="printhd"><h2>${esc(title)}</h2><div class="hint">生成时间：${new Date().toLocaleString('zh-CN')} · 数据与治理事件链同源，可逐笔追溯 · 本文件为经营报表快照，正式对外报表须按适用会计准则复核</div></div>
+  ${body}
+  <div class="hint" style="margin-top:16px;border-top:1px solid #999;padding-top:6px">玄铁栈道 EquiLedger · 企业智能计算治理系统 · 打印/另存为 PDF 即完成导出</div>
+  <script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`);
+  w.document.close();
 }
 async function downloadBatch(period) {
   const r = await fetch('/api/payroll-batch?period=' + encodeURIComponent(period), { headers: { 'Authorization': 'Bearer ' + TOKEN } });
@@ -1484,7 +1507,7 @@ const BIZ_LINKS = { stock: ['erp'], prod: ['erp', 'scan'], quality: ['scan'], as
 for (const [tab, kinds] of Object.entries(MENU_BIZ)) {
   RENDER[tab] = async () => {
     const links = (BIZ_LINKS[tab] || []).map(t => `<button class="ghost" onclick="openTab('${t}')">${TABS.find(x => x[0] === t)?.[1] || t}</button>`).join(' ');
-    $('tabBody').innerHTML = `<h2>${TABS.find(t => t[0] === tab)?.[1] || tab}</h2>` + (links ? `<p class="row">关联视图：${links}</p>` : '') + await bizSection(kinds, '');
+    $('tabBody').innerHTML = `<h2>${TABS.find(t => t[0] === tab)?.[1] || tab} <button class="ghost" onclick="printReport('${TABS.find(t => t[0] === tab)?.[1] || tab}')">导出本页 PDF</button></h2>` + (links ? `<p class="row">关联视图：${links}</p>` : '') + await bizSection(kinds, '');
   };
 }
 const baseOrg = RENDER['org'];
