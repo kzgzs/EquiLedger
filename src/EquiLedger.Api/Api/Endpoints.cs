@@ -1546,6 +1546,128 @@ public static class Endpoints
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
 
+        // ---------- 1.9.6 集团树只读总览：各公司独立实例；上级持下级签发的只读凭证向下浏览，无任何操作权；下级无向上通道 ----------
+        app.MapPost("/api/group/grant", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可签发集团只读浏览凭证");
+            var parentName = (body["parentName"]?.GetValue<string>() ?? "").Trim();
+            if (parentName == "") return Results.Json(new { error = "请填写上级公司名称" }, statusCode: 400);
+            var days = body["days"]?.GetValue<int>() ?? 0;
+            var token = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).Replace("+", "-").Replace("/", "_").TrimEnd('=');
+            await using var conn = db.App();
+            await conn.Exec("INSERT INTO proj.group_grants(token,parent_name,expires_at) VALUES(@t,@p,@e)",
+                ("t", token), ("p", parentName), ("e", days > 0 ? (object)DateTime.UtcNow.AddDays(days) : DBNull.Value));
+            return Results.Json(new { ok = true, token, note = "凭证仅显示这一次，请交上级公司操作员登记；可随时吊销，吊销后上级立即无法读取" });
+        });
+        app.MapGet("/api/group/grants", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可查看浏览凭证");
+            await using var conn = db.App();
+            return Results.Json(await conn.Rows("SELECT id,parent_name,enabled,created_at,expires_at,last_used FROM proj.group_grants ORDER BY id"));
+        });
+        app.MapPost("/api/group/revoke", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可吊销浏览凭证");
+            await using var conn = db.App();
+            await conn.Exec("UPDATE proj.group_grants SET enabled=FALSE WHERE id=@i", ("i", body["id"]?.GetValue<long>() ?? 0));
+            return Results.Json(new { ok = true });
+        });
+        // 下级快照：凭证鉴权（非登录会话）、只读、汇总口径，不含身份证/银行账号等个人敏感字段
+        app.MapGet("/api/group/snapshot", async (string token) =>
+        {
+            await using var conn = db.App();
+            var g = await conn.Rows("SELECT id,enabled,expires_at FROM proj.group_grants WHERE token=@t", ("t", token ?? ""));
+            if (g.Count == 0 || !(bool)g[0]["enabled"]! || (g[0]["expires_at"] is DateTime exd && exd < DateTime.UtcNow))
+                return Results.Json(new { error = "凭证无效或已吊销" }, statusCode: 403);
+            await conn.Exec("UPDATE proj.group_grants SET last_used=NOW() WHERE id=@i", ("i", g[0]["id"]));
+            var company = (await conn.Rows("SELECT name,registered_capital FROM proj.company WHERE id=1")).FirstOrDefault();
+            var period = DateTime.UtcNow.ToString("yyyy-MM");
+            var all = await conn.Rows("SELECT * FROM proj.ledger ORDER BY id");
+            var chart = await conn.Rows("SELECT * FROM proj.chart_of_accounts ORDER BY code");
+            var cum = Finance.Sums(all, r => Pg.S(r["period"]).CompareTo(period) <= 0);
+            var per = Finance.Sums(all, r => Pg.S(r["period"]) == period);
+            var bs = Finance.BalanceSheet(cum, chart); var inc = Finance.Income(per, per, chart);
+            var cap = await conn.Rows(@"SELECT cp.party_id,pa.name,cp.ratio,cp.status FROM proj.cap_positions cp JOIN proj.parties pa ON pa.party_id=cp.party_id
+                WHERE cp.cap_version=(SELECT MAX(version) FROM proj.cap_versions) ORDER BY cp.ratio DESC");
+            var empCount = await conn.Scalar("SELECT COUNT(*) FROM proj.employees WHERE leave_date IS NULL");
+            var todoCount = await conn.Scalar("SELECT COUNT(*) FROM proj.todos WHERE status='Open'");
+            var evCount = await conn.Scalar("SELECT COUNT(*) FROM events.event_log");
+            var recent = await conn.Rows("SELECT event_type,occurred_at FROM events.event_log ORDER BY seq DESC LIMIT 10");
+            return Results.Json(new
+            {
+                company = company is null ? null : new { name = Pg.S(company["name"]), registeredCapital = Pg.D(company["registered_capital"]) },
+                period, totalAssets = bs["totalAssets"], totalLiabilities = bs["totalLiabilities"], totalEquity = bs["totalEquity"], balanced = bs["balanced"],
+                netProfit = inc["period"]?["netProfit"],
+                shareholders = cap.Select(r => new { partyId = Pg.S(r["party_id"]), name = Pg.S(r["name"]), ratio = Pg.D(r["ratio"]), status = Pg.S(r["status"]) }),
+                employeeCount = Convert.ToInt64(empCount), openTodos = Convert.ToInt64(todoCount), eventCount = Convert.ToInt64(evCount),
+                recentEvents = recent.Select(r => new { type = Pg.S(r["event_type"]), at = r["occurred_at"] })
+            });
+        });
+        app.MapPost("/api/group/children", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可登记下级公司");
+            var name = (body["name"]?.GetValue<string>() ?? "").Trim();
+            var url = (body["baseUrl"]?.GetValue<string>() ?? "").Trim().TrimEnd('/');
+            var tok = body["token"]?.GetValue<string>() ?? "";
+            if (name == "" || !url.StartsWith("http") || tok == "") return Results.Json(new { error = "请填写公司名、实例地址(http/https)与只读凭证" }, statusCode: 400);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            try
+            {
+                var resp = await http.GetAsync(url + "/api/group/snapshot?token=" + Uri.EscapeDataString(tok));
+                if (!resp.IsSuccessStatusCode) return Results.Json(new { error = $"凭证校验失败：下级实例拒绝（{(int)resp.StatusCode}）" }, statusCode: 400);
+            }
+            catch (Exception ex) { return Results.Json(new { error = "无法连接下级实例：" + ex.Message }, statusCode: 400); }
+            await using var conn = db.App();
+            await conn.Exec("INSERT INTO proj.group_children(name,base_url,token) VALUES(@n,@u,@t)", ("n", name), ("u", url), ("t", tok));
+            return Results.Json(new { ok = true });
+        });
+        app.MapGet("/api/group/children", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可查看下级登记");
+            await using var conn = db.App();
+            return Results.Json(await conn.Rows("SELECT id,name,base_url,enabled,added_at,last_ok FROM proj.group_children ORDER BY id"));
+        });
+        app.MapPost("/api/group/children/remove", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可移除下级登记");
+            await using var conn = db.App();
+            await conn.Exec("DELETE FROM proj.group_children WHERE id=@i", ("i", body["id"]?.GetValue<long>() ?? 0));
+            return Results.Json(new { ok = true });
+        });
+        // 上级总览：服务端逐一下拉快照（凭证不出服务端），失败降级为离线卡片；治理角色只读
+        app.MapGet("/api/group/overview", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role is not ("Operator" or "Chairman" or "Director" or "Supervisor" or "Shareholder")) return Deny("无权访问");
+            await using var conn = db.App();
+            var kids = await conn.Rows("SELECT * FROM proj.group_children WHERE enabled=TRUE ORDER BY id");
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            var list = new List<object>();
+            foreach (var k in kids)
+            {
+                var id = (long)k["id"]!;
+                try
+                {
+                    var resp = await http.GetAsync(Pg.S(k["base_url"]) + "/api/group/snapshot?token=" + Uri.EscapeDataString(Pg.S(k["token"])));
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
+                        list.Add(new { id, name = Pg.S(k["name"]), baseUrl = Pg.S(k["base_url"]), ok = true, snapshot = doc });
+                        await conn.Exec("UPDATE proj.group_children SET last_ok=NOW() WHERE id=@i", ("i", id));
+                    }
+                    else list.Add(new { id, name = Pg.S(k["name"]), ok = false, error = $"下级拒绝（{(int)resp.StatusCode}）：凭证可能已被吊销" });
+                }
+                catch (Exception ex) { list.Add(new { id, name = Pg.S(k["name"]), ok = false, error = "无法连接：" + ex.Message }); }
+            }
+            return Results.Json(new { children = list });
+        });
+
         // ---------- 1.7.0 统一签署体系：印章与电子签章管理 + 签署档案 + Passkey 本地生物验证 ----------
         // 1.8.1 外部签章适配层状态（预留未接入明示）
         app.MapGet("/api/esign/status", async (HttpRequest req) =>

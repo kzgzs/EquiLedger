@@ -166,16 +166,16 @@ const NAV_PRIMARY = [
   ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['archives', '档案管理'], ['ip', '知识产权'], ['admin', '行政办公']]],
   ['law', '法律监督', [['legal', '法务库'], ['report', '举报处理']]],
   ['auto', '数据自动化', [['scan', '扫码采集'], ['groups', '群通知'], ['analytics', '报表分析']]],
-  ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据'], ['seals', '印章与电子签章']]],
+  ['sys', '系统管理', [['module', '模块开关'], ['org', '组织权限'], ['syssec', '安全数据'], ['seals', '印章与电子签章'], ['group', '集团总览']]],
 ];
 const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
 // 角色可见菜单：治理身份只浏览+表决，不做日常操作；操作员全量；IT管理员仅账号安全
 const ROLE_TABS = {
   Admin: ['account', 'syssec'],
-  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals'],
-  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals'],
-  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal', 'seals'],
-  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics', 'seals'],
+  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
+  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
+  Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal', 'seals', 'group'],
+  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics', 'seals', 'group'],
   Employee: ['dash', 'account', 'quick', 'seals'],
   FormerOperator: ['dash', 'account', 'quick', 'events', 'res', 'audit']
 };
@@ -579,6 +579,32 @@ const RENDER = {
       const rs = await api('/api/resolutions'); window.RES_CACHE = rs;
       $('resList').innerHTML = rs.filter(r => r.passed && !r.consumed).map(r => `<option value="${esc(r.resolution_no)}">${esc(r.title)}（${RESKIND_CN[r.kind] || r.kind}）</option>`).join('');
     } catch { }
+  },
+  async group() {
+    const isOp = ME.role === 'Operator';
+    let grants = [], kids = [];
+    if (isOp) { try { grants = await api('/api/group/grants'); kids = await api('/api/group/children'); } catch { } }
+    let ov = { children: [] };
+    try { ov = await api('/api/group/overview'); } catch { }
+    let h = `<h2>集团总览（只读向下 · 无操作权） <button class="ghost" onclick="printReport('集团总览')">导出本页 PDF</button></h2>
+    <p class="hint">各公司均为独立 EquiLedger 实例（可分布全国/海外）。上级在此登记下级签发的“只读浏览凭证”，仅能<b>查看</b>下级汇总情况；集团通道不开放任何写接口，下级也没有查看上级的通道。下级操作员吊销凭证后，上级立即无法读取。</p>`;
+    h += (ov.children || []).length ? ov.children.map(k => k.ok ? `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag ok">在线</span></h3>
+      <p class="hint">${esc(k.baseUrl)} · 期间 ${esc(k.snapshot.period)} · ${esc(k.snapshot.company?.name || '')}（注册资本 ${money(k.snapshot.company?.registeredCapital)}）</p>
+      <div class="row"><span>总资产 ${money(k.snapshot.totalAssets)}</span><span>净资产 ${money(k.snapshot.totalEquity)}</span><span>本月净利 ${money(k.snapshot.netProfit)}</span><span>在职员工 ${k.snapshot.employeeCount}</span><span>未结待办 ${k.snapshot.openTodos}</span><span>事件入链 ${k.snapshot.eventCount}</span>${k.snapshot.balanced ? '<span class="tag ok">资产=负债+权益</span>' : '<span class="tag err">不平衡！</span>'}</div>
+      ${table([['name', '股东'], ['ratio', '持股比例'], ['status', '状态']], k.snapshot.shareholders, { ratio: v => (v * 100).toFixed(4) + '%' })}
+      <p class="hint">最近事件：${(k.snapshot.recentEvents || []).map(e => esc(EVENT_CN[e.type] || e.type)).join('、')}</p></div>`
+      : `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag err">不可用</span></h3><p class="hint">${esc(k.error || '')}</p></div>`).join('') : '<p class="hint">尚未登记下级公司。</p>';
+    if (isOp) {
+      h += `<div class="panel"><h3>登记下级公司（填下级实例地址与其签发的凭证，登记时自动校验）</h3>
+      <div class="row"><input id="gcName" placeholder="下级公司名"><input id="gcUrl" placeholder="https://sub.example.com" style="flex:1"><input id="gcTok" placeholder="只读浏览凭证" style="flex:1"><button onclick="groupAddChild()">登记并校验</button></div>
+      ${table([['name', '公司'], ['base_url', '地址'], ['last_ok', '最近成功读取'], ['id', '操作']], kids, { id: v => `<button class="ghost" onclick="groupRemoveChild(${v})">移除</button>` })}
+      <h3>向上级签发只读浏览凭证（本公司作为下级）</h3>
+      <div class="row"><input id="ggParent" placeholder="上级公司名"><input id="ggDays" type="number" placeholder="有效天数(0=长期)" style="width:160px"><button onclick="groupGrant()">签发凭证</button></div>
+      <div id="ggMsg" class="msg"></div>
+      ${table([['parent_name', '上级公司'], ['enabled', '状态'], ['created_at', '签发时间'], ['expires_at', '到期'], ['last_used', '最近使用'], ['id', '操作']], grants, { enabled: v => v ? '<span class="tag ok">有效</span>' : '<span class="tag dim">已吊销</span>', id: (v, r) => r.enabled ? `<button class="ghost" onclick="groupRevoke(${v})">吊销</button>` : '' })}
+      </div>`;
+    }
+    $('tabBody').innerHTML = h;
   },
   async legal() {
     $('tabBody').innerHTML = `<h2>法务库（常见事项应对方案 · 关键词搜索 · 条款可直接写入合同）</h2>
@@ -1528,6 +1554,25 @@ async function bizSubmit(ev, kind) {
 }
 async function bizStatus(recordId, status) {
   try { await api('/api/biz-status', 'POST', { recordId, status, note: '' }); openTab(curTab); } catch (e) { alert(e.message); }
+}
+// 1.9.6 集团树：登记下级 / 签发凭证 / 吊销 / 移除
+async function groupAddChild() {
+  try { await api('/api/group/children', 'POST', { name: $('gcName').value, baseUrl: $('gcUrl').value, token: $('gcTok').value }); alert('登记成功，凭证校验通过'); openTab('group'); }
+  catch (e) { alert(e.message); }
+}
+async function groupRemoveChild(id) {
+  if (!confirm('移除该下级登记？（不影响下级实例本身）')) return;
+  try { await api('/api/group/children/remove', 'POST', { id }); openTab('group'); } catch (e) { alert(e.message); }
+}
+async function groupGrant() {
+  try {
+    const j = await api('/api/group/grant', 'POST', { parentName: $('ggParent').value, days: parseInt($('ggDays').value || '0', 10) || 0 });
+    $('ggMsg').className = 'msg ok'; $('ggMsg').textContent = '凭证（仅显示这一次，请立即复制交上级操作员）：' + j.token;
+  } catch (e) { $('ggMsg').className = 'msg err'; $('ggMsg').textContent = e.message; }
+}
+async function groupRevoke(id) {
+  if (!confirm('吊销后上级立即无法读取本公司，确认？')) return;
+  try { await api('/api/group/revoke', 'POST', { id }); openTab('group'); } catch (e) { alert(e.message); }
 }
 const BIZ_LINKS = { stock: ['erp'], prod: ['erp', 'scan'], quality: ['scan'], asset: ['erp', 'fin'], hr: ['pay'], tax: ['fin'], fund: ['fin'], sales: ['scm', 'contract'], supply: ['scm'], logistics: ['scan'], crm: ['sales'], aftersale: ['crm'], budget: ['fin'], project: ['contract'], analytics: ['dash'], org: ['module'], syssec: ['audit'], admin: ['scm'] };
 for (const [tab, kinds] of Object.entries(MENU_BIZ)) {

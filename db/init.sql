@@ -596,6 +596,22 @@ CREATE TABLE IF NOT EXISTS proj.license_state (
 );
 GRANT SELECT, INSERT, UPDATE ON proj.license_state TO equi_app;
 
+-- 1.9.6 集团树只读总览（运营态，不参与验真重放）：下级签发的只读浏览凭证 + 上级登记的下级实例
+CREATE TABLE IF NOT EXISTS proj.group_grants (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE, parent_name TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ, last_used TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS proj.group_children (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name TEXT NOT NULL, base_url TEXT NOT NULL, token TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_ok TIMESTAMPTZ
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON proj.group_grants, proj.group_children TO equi_app;
+
 -- 经营业务通用台账（37 菜单新增领域与现有菜单补充内容；事件链驱动）
 CREATE TABLE IF NOT EXISTS proj.biz_records (
     record_id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
