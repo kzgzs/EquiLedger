@@ -48,6 +48,13 @@ public static class Guard
     };
     /// <summary>独资类主体：老板即唯一股东/经营者，向导默认仅操作员+监事；后续入股另行走增资事件。</summary>
     public static readonly HashSet<string> SoloTypes = new() { "一人有限责任公司", "个人独资企业", "个体工商户" };
+    /// <summary>1.9.4 质押/冻结/限制闸：股权台账存在未解除记录时，禁止转让/退股（先办理解除并把台账记录办结）。</summary>
+    private static async Task RequireNoPledge(NpgsqlConnection conn, string partyId)
+    {
+        var n = Convert.ToInt64(await conn.Scalar(@"SELECT COUNT(*) FROM proj.biz_records b WHERE b.kind='equity_pledge' AND b.status NOT IN ('已完成','已关闭')
+            AND (b.data->>'shareholder'=@p OR b.data->>'shareholder'=(SELECT name FROM proj.parties WHERE party_id=@p))", ("p", partyId)));
+        if (n > 0) throw new GuardException("SharePledged", "该股东存在未解除的质押/冻结/限制记录（股权台账），禁止转让/退股；请先办理解除登记并将台账记录置为已完成");
+    }
     // 执行/采集类：执行已生效决议或锁定规则、只读采集，凭依据即可（全量留痕推送）
     private static readonly HashSet<string> ExecutionOrCollection = new()
     {
@@ -984,6 +991,7 @@ public static class Guard
                         var res = await ResolutionParams(conn, d.ResolutionNo!);
                         if (res?["preemptionWaived"]?.GetValue<bool>() != true)
                             throw new GuardException("Preemption", "对外转让必须走完通知→优先购买权行使期流程（决议须载明其他股东放弃优先购买权）");
+                        await RequireNoPledge(conn, Ps("fromParty"));
                     }
                     break;
                 }
@@ -992,6 +1000,7 @@ public static class Guard
                     var cap = await CapRow(conn, Ps("partyId"));
                     if (cap is null || Pd("capitalAmount") > Pg.D(cap["subscribed"]))
                         throw new GuardException("AmountMismatch", "退股额度超过持股");
+                    await RequireNoPledge(conn, Ps("partyId"));
                     break;
                 }
             case "DividendApproved":

@@ -276,7 +276,9 @@ const RENDER = {
   },
   async cap() {
     const d = await api('/api/cap');
-    $('tabBody').innerHTML = '<h2>股权结构表（Cap Table · 最新版本）</h2>' +
+    let pl = []; try { pl = (await bizRows('equity_pledge')).filter(r => r.status !== '已完成' && r.status !== '已关闭'); } catch { }
+    $('tabBody').innerHTML = '<h2>股权结构表（Cap Table · 最新版本） <button class="ghost" onclick="printReport(\'股权结构表\')">导出本页 PDF</button></h2>' +
+      (pl.length ? `<div class="panel"><h3>⚠ 未解除的质押/冻结/限制（${pl.length} 条）</h3>` + table([['record_id', '记录'], ['title', '事项'], ['data', '详情'], ['status', '状态']], pl, { data: v => human(v) }) + `<p class="hint">上述股东在解除前<b>禁止转让/退股</b>（系统硬闸自动拦截）。办理解除登记后，在本页底部「质押/冻结/限制」台账把记录置为“已完成”即自动恢复。</p></div>` : '') +
       table([['party_id', '股东'], ['name', '姓名'], ['subscribed', '认缴'], ['paid_in', '实缴'], ['ratio', '持股比例'], ['voting_ratio', '表决权'], ['status', '状态']],
         d.positions, { subscribed: money, paid_in: money, ratio: v => (v * 100).toFixed(4) + '%', voting_ratio: v => (v * 100).toFixed(4) + '%', status: v => tag(v, { Normal: 'ok', Deceased: 'warn', Exited: 'dim', Frozen: 'err' }) }) +
       '<h3>历史版本（永远按当时版本可复算）</h3>' + table([['version', '版本'], ['effective_at', '生效时间'], ['source_event_id', '源事件']], d.versions);
