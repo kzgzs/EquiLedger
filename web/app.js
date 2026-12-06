@@ -566,7 +566,8 @@ const RENDER = {
     <p class="hint">标准流程：① 上传依据附件 → ② 录入会议决议（表单中填清批准的事项与数字）→ ③ 提交业务事件并绑定决议编号（录入内容与决议自动一致性比对）。执行/采集类（实缴、收入、工资计算、流水导入等）凭依据直录。所有输入项均为中文表单，无需任何代码。</p>
     <div class="grid2"><div>
       <h3>1. 事件类型</h3><select id="evType" onchange="evTemplate()">${Object.keys(TEMPLATES).map(t => `<option value="${t}">${EVENT_CN[t] || t}</option>`).join('')}</select>
-      <h3>2. 决议编号（执行/采集类可留空）</h3><input id="evRes" placeholder="如 RES-2026-001">
+      <h3>2. 决议编号（执行/采集类可留空）</h3><div class="row"><input id="evRes" list="resList" placeholder="如 RES-2026-001（可下拉选择）" onchange="evFillFromRes()" style="flex:1"><datalist id="resList"></datalist><button class="ghost" onclick="evFillFromRes()">从决议带入参数</button></div>
+      <p class="hint">下拉只列“已通过且未执行”的决议；选中后自动把决议批准的数字带入下方表单，防止录入与决议不一致被退回。</p>
       <h3>3. 依据附件（上传自动入链存证）</h3><input type="file" id="evFile"><button class="blue" onclick="uploadEvidence()">上传依据</button><div id="evList" class="hint"></div>
       <h3>4. 业务参数（按中文提示填写，数字由引擎计算并与决议自动比对）</h3><div id="evFields"></div>
       <div class="row" id="evOpRow" style="display:none"><b style="min-width:110px">操作密码</b><input id="evOp" type="password" placeholder="重要操作二次认证（本人操作密码）" style="flex:1"></div>
@@ -574,6 +575,10 @@ const RENDER = {
       <button class="warn" onclick="refuse()">一键拒绝违规指令并留痕（直达监事/全体股东）</button>
     </div><div><h3>提交结果 / 影响清单</h3><div id="evResult" class="msg"></div><div id="evImpacts"></div></div></div>`;
     evTemplate();
+    try {
+      const rs = await api('/api/resolutions'); window.RES_CACHE = rs;
+      $('resList').innerHTML = rs.filter(r => r.passed && !r.consumed).map(r => `<option value="${esc(r.resolution_no)}">${esc(r.title)}（${RESKIND_CN[r.kind] || r.kind}）</option>`).join('');
+    } catch { }
   },
   async legal() {
     $('tabBody').innerHTML = `<h2>法务库（常见事项应对方案 · 关键词搜索 · 条款可直接写入合同）</h2>
@@ -1285,6 +1290,25 @@ function evObj(o, prefix) {
   return h;
 }
 function evTemplate() { $('evFields').innerHTML = evObj(TEMPLATES[$('evType').value], ''); $('evOpRow').style.display = CRIT.has($('evType').value) ? 'flex' : 'none'; loadEvTemplates(); }
+// 1.9.5 从决议带入批准参数：同名简单字段直接填值，明细行按决议重建；嵌套对象仍由操作员按中文表单填写
+function evFillFromRes() {
+  const no = ($('evRes').value || '').trim(); if (!no) return;
+  const r = (window.RES_CACHE || []).find(x => x.resolution_no === no);
+  if (!r) { $('evResult').className = 'msg err'; $('evResult').textContent = '未找到该决议（下拉只列已通过且未执行的决议；编号也可手输）'; return; }
+  const params = r.params || {}; let n = 0;
+  for (const [k, v] of Object.entries(params)) {
+    if (v != null && typeof v === 'object' && !Array.isArray(v)) continue;
+    const el = document.querySelector(`#evFields [data-p="${k}"]`);
+    if (el && !Array.isArray(v)) { el.value = v == null ? '' : String(v); n++; continue; }
+    const box = document.querySelector(`#evFields [data-arr="${k}"]`);
+    if (box && Array.isArray(v)) {
+      const cols = ARR_COLS[k] || (v[0] && typeof v[0] === 'object' ? Object.entries(v[0]).map(([kk, vv]) => [kk, typeof vv === 'number' ? 'num' : typeof vv === 'boolean' ? 'bool' : 'str']) : [['materialId', 'str'], ['qty', 'num']]);
+      box.querySelector('.arrrows').innerHTML = v.map(row => evArrRow(k, row, cols)).join(''); n++;
+    }
+  }
+  $('evResult').className = n ? 'msg ok' : 'msg err';
+  $('evResult').textContent = n ? `已从决议 ${no} 带入 ${n} 项批准参数，请补齐其余字段后提交（提交时仍会与决议自动一致性比对）` : `决议 ${no} 的参数与当前事件表单无同名字段，请核对事件类型是否选对`;
+}
 function evCollect() {
   const out = {};
   document.querySelectorAll('#evFields [data-p]').forEach(el => {
