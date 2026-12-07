@@ -14,6 +14,27 @@ public static class Endpoints
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string code, DateTime exp)> Captchas = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int n, DateTime until)> Lockouts = new();
+    // 1.9.7 集团/第三方只读拉取：equi=标准快照接口；third=按配置的请求方式/头/体调用对方 API
+    private static async Task<HttpResponseMessage> GroupFetch(HttpClient http, string kind, string url, string token, string method, JsonObject headers, string reqBody)
+    {
+        var full = kind == "equi" ? url + "/api/group/snapshot?token=" + Uri.EscapeDataString(token) : url;
+        var msg = new HttpRequestMessage(method == "POST" ? HttpMethod.Post : HttpMethod.Get, full);
+        foreach (var kv in headers) if (kv.Value != null) msg.Headers.TryAddWithoutValidation(kv.Key, kv.Value.ToString());
+        if (method == "POST") msg.Content = new StringContent(reqBody, System.Text.Encoding.UTF8, "application/json");
+        return await http.SendAsync(msg);
+    }
+    // 字段路径取值：点分路径＋数组下标，如 Result.Rows.0.FAmount
+    private static JsonNode? JPath(JsonNode? root, string path)
+    {
+        var cur = root;
+        foreach (var seg in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (cur is JsonObject o) cur = o[seg];
+            else if (cur is JsonArray a && int.TryParse(seg, out var i)) cur = i >= 0 && i < a.Count ? a[i] : null;
+            else return null;
+        }
+        return cur;
+    }
     private static async Task<Caller?> Auth(HttpRequest req, Db db)
     {
         var h = req.Headers.Authorization.ToString();
@@ -1612,17 +1633,23 @@ public static class Endpoints
             if (c is null || c.Role != "Operator") return Deny("仅操作员可登记下级公司");
             var name = (body["name"]?.GetValue<string>() ?? "").Trim();
             var url = (body["baseUrl"]?.GetValue<string>() ?? "").Trim().TrimEnd('/');
+            var kind = body["kind"]?.GetValue<string>() == "third" ? "third" : "equi";
             var tok = body["token"]?.GetValue<string>() ?? "";
-            if (name == "" || !url.StartsWith("http") || tok == "") return Results.Json(new { error = "请填写公司名、实例地址(http/https)与只读凭证" }, statusCode: 400);
+            var method = (body["method"]?.GetValue<string>() ?? "GET").ToUpperInvariant() == "POST" ? "POST" : "GET";
+            var headers = body["headers"] as JsonObject ?? new JsonObject();
+            var reqBody = body["body"]?.GetValue<string>() ?? "";
+            var map = body["map"] as JsonObject ?? new JsonObject();
+            if (name == "" || !url.StartsWith("http") || (kind == "equi" && tok == "")) return Results.Json(new { error = "请填写公司名与实例地址；EquiLedger 实例还须只读凭证" }, statusCode: 400);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
             try
             {
-                var resp = await http.GetAsync(url + "/api/group/snapshot?token=" + Uri.EscapeDataString(tok));
-                if (!resp.IsSuccessStatusCode) return Results.Json(new { error = $"凭证校验失败：下级实例拒绝（{(int)resp.StatusCode}）" }, statusCode: 400);
+                var resp = await GroupFetch(http, kind, url, tok, method, headers, reqBody);
+                if (!resp.IsSuccessStatusCode) return Results.Json(new { error = $"校验失败：下级接口拒绝（{(int)resp.StatusCode}）" }, statusCode: 400);
             }
-            catch (Exception ex) { return Results.Json(new { error = "无法连接下级实例：" + ex.Message }, statusCode: 400); }
+            catch (Exception ex) { return Results.Json(new { error = "无法连接下级接口：" + ex.Message }, statusCode: 400); }
             await using var conn = db.App();
-            await conn.Exec("INSERT INTO proj.group_children(name,base_url,token) VALUES(@n,@u,@t)", ("n", name), ("u", url), ("t", tok));
+            await conn.Exec("INSERT INTO proj.group_children(name,base_url,token,kind,http_method,req_body,auth_headers,map) VALUES(@n,@u,@t,@k,@m,@b,@h::jsonb,@mp::jsonb)",
+                ("n", name), ("u", url), ("t", tok), ("k", kind), ("m", method), ("b", reqBody), ("h", headers.ToJsonString()), ("mp", map.ToJsonString()));
             return Results.Json(new { ok = true });
         });
         app.MapGet("/api/group/children", async (HttpRequest req) =>
@@ -1630,7 +1657,7 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null || c.Role != "Operator") return Deny("仅操作员可查看下级登记");
             await using var conn = db.App();
-            return Results.Json(await conn.Rows("SELECT id,name,base_url,enabled,added_at,last_ok FROM proj.group_children ORDER BY id"));
+            return Results.Json(await conn.Rows("SELECT id,name,base_url,kind,enabled,added_at,last_ok FROM proj.group_children ORDER BY id"));
         });
         app.MapPost("/api/group/children/remove", async (HttpRequest req, JsonObject body) =>
         {
@@ -1652,18 +1679,38 @@ public static class Endpoints
             foreach (var k in kids)
             {
                 var id = (long)k["id"]!;
+                var kind = Pg.S(k["kind"]);
                 try
                 {
-                    var resp = await http.GetAsync(Pg.S(k["base_url"]) + "/api/group/snapshot?token=" + Uri.EscapeDataString(Pg.S(k["token"])));
+                    var resp = await GroupFetch(http, kind, Pg.S(k["base_url"]), Pg.S(k["token"]), Pg.S(k["http_method"]),
+                        (Pg.J(k["auth_headers"]) as JsonObject) ?? new JsonObject(), Pg.S(k["req_body"]));
                     if (resp.IsSuccessStatusCode)
                     {
                         var doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
-                        list.Add(new { id, name = Pg.S(k["name"]), baseUrl = Pg.S(k["base_url"]), ok = true, snapshot = doc });
+                        JsonNode snap = doc;
+                        if (kind == "third")
+                        {
+                            // 第三方软件：按字段路径映射到标准快照形状；map 为空=对方已按标准形状提供
+                            var mp = (Pg.J(k["map"]) as JsonObject) ?? new JsonObject();
+                            JsonNode? M(string key) => (mp[key] != null ? JPath(doc, mp[key]!.GetValue<string>()) : JPath(doc, key))?.DeepClone();
+                            snap = new JsonObject
+                            {
+                                ["third"] = true,
+                                ["company"] = new JsonObject { ["name"] = M("company.name") ?? "", ["registeredCapital"] = M("company.registeredCapital") ?? 0 },
+                                ["period"] = M("period") ?? DateTime.UtcNow.ToString("yyyy-MM"),
+                                ["totalAssets"] = M("totalAssets") ?? 0, ["totalLiabilities"] = M("totalLiabilities") ?? 0, ["totalEquity"] = M("totalEquity") ?? 0,
+                                ["netProfit"] = M("netProfit") ?? 0, ["employeeCount"] = M("employeeCount") ?? 0, ["openTodos"] = M("openTodos") ?? 0, ["eventCount"] = M("eventCount") ?? 0,
+                                ["balanced"] = M("balanced") ?? true,
+                                ["shareholders"] = M("shareholders") ?? new JsonArray(),
+                                ["recentEvents"] = M("recentEvents") ?? new JsonArray()
+                            };
+                        }
+                        list.Add(new { id, name = Pg.S(k["name"]), baseUrl = Pg.S(k["base_url"]), kind, ok = true, snapshot = snap });
                         await conn.Exec("UPDATE proj.group_children SET last_ok=NOW() WHERE id=@i", ("i", id));
                     }
-                    else list.Add(new { id, name = Pg.S(k["name"]), ok = false, error = $"下级拒绝（{(int)resp.StatusCode}）：凭证可能已被吊销" });
+                    else list.Add(new { id, name = Pg.S(k["name"]), kind, ok = false, error = $"下级拒绝（{(int)resp.StatusCode}）：凭证可能已被吊销或接口鉴权失败" });
                 }
-                catch (Exception ex) { list.Add(new { id, name = Pg.S(k["name"]), ok = false, error = "无法连接：" + ex.Message }); }
+                catch (Exception ex) { list.Add(new { id, name = Pg.S(k["name"]), kind, ok = false, error = "无法连接：" + ex.Message }); }
             }
             return Results.Json(new { children = list });
         });

@@ -611,6 +611,12 @@ CREATE TABLE IF NOT EXISTS proj.group_children (
     added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_ok TIMESTAMPTZ
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON proj.group_grants, proj.group_children TO equi_app;
+-- 1.9.7 第三方软件（金蝶/用友等）只读对接：kind=third 时按配置的请求方式/头/体拉取，map 为字段路径映射（空=标准快照形状）
+ALTER TABLE proj.group_children ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'equi';
+ALTER TABLE proj.group_children ADD COLUMN IF NOT EXISTS http_method TEXT NOT NULL DEFAULT 'GET';
+ALTER TABLE proj.group_children ADD COLUMN IF NOT EXISTS req_body TEXT NOT NULL DEFAULT '';
+ALTER TABLE proj.group_children ADD COLUMN IF NOT EXISTS auth_headers JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE proj.group_children ADD COLUMN IF NOT EXISTS map JSONB NOT NULL DEFAULT '{}';
 
 -- 经营业务通用台账（37 菜单新增领域与现有菜单补充内容；事件链驱动）
 CREATE TABLE IF NOT EXISTS proj.biz_records (

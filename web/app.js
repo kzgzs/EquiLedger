@@ -588,16 +588,23 @@ const RENDER = {
     try { ov = await api('/api/group/overview'); } catch { }
     let h = `<h2>集团总览（只读向下 · 无操作权） <button class="ghost" onclick="printReport('集团总览')">导出本页 PDF</button></h2>
     <p class="hint">各公司均为独立 EquiLedger 实例（可分布全国/海外）。上级在此登记下级签发的“只读浏览凭证”，仅能<b>查看</b>下级汇总情况；集团通道不开放任何写接口，下级也没有查看上级的通道。下级操作员吊销凭证后，上级立即无法读取。</p>`;
-    h += (ov.children || []).length ? ov.children.map(k => k.ok ? `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag ok">在线</span></h3>
+    h += (ov.children || []).length ? ov.children.map(k => k.ok ? `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag ok">在线</span>${k.kind === 'third' ? ' <span class="tag dim">第三方软件·只读</span>' : ''}</h3>
       <p class="hint">${esc(k.baseUrl)} · 期间 ${esc(k.snapshot.period)} · ${esc(k.snapshot.company?.name || '')}（注册资本 ${money(k.snapshot.company?.registeredCapital)}）</p>
       <div class="row"><span>总资产 ${money(k.snapshot.totalAssets)}</span><span>净资产 ${money(k.snapshot.totalEquity)}</span><span>本月净利 ${money(k.snapshot.netProfit)}</span><span>在职员工 ${k.snapshot.employeeCount}</span><span>未结待办 ${k.snapshot.openTodos}</span><span>事件入链 ${k.snapshot.eventCount}</span>${k.snapshot.balanced ? '<span class="tag ok">资产=负债+权益</span>' : '<span class="tag err">不平衡！</span>'}</div>
-      ${table([['name', '股东'], ['ratio', '持股比例'], ['status', '状态']], k.snapshot.shareholders, { ratio: v => (v * 100).toFixed(4) + '%' })}
+      ${(k.snapshot.shareholders || []).length ? table([['name', '股东'], ['ratio', '持股比例'], ['status', '状态']], k.snapshot.shareholders, { ratio: v => (v * 100).toFixed(4) + '%' }) : '<p class="hint">对方未提供股东名册字段。</p>'}
       <p class="hint">最近事件：${(k.snapshot.recentEvents || []).map(e => esc(EVENT_CN[e.type] || e.type)).join('、')}</p></div>`
       : `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag err">不可用</span></h3><p class="hint">${esc(k.error || '')}</p></div>`).join('') : '<p class="hint">尚未登记下级公司。</p>';
     if (isOp) {
-      h += `<div class="panel"><h3>登记下级公司（填下级实例地址与其签发的凭证，登记时自动校验）</h3>
-      <div class="row"><input id="gcName" placeholder="下级公司名"><input id="gcUrl" placeholder="https://sub.example.com" style="flex:1"><input id="gcTok" placeholder="只读浏览凭证" style="flex:1"><button onclick="groupAddChild()">登记并校验</button></div>
-      ${table([['name', '公司'], ['base_url', '地址'], ['last_ok', '最近成功读取'], ['id', '操作']], kids, { id: v => `<button class="ghost" onclick="groupRemoveChild(${v})">移除</button>` })}
+      h += `<div class="panel"><h3>登记下级公司（EquiLedger 实例或第三方软件，登记时自动校验）</h3>
+      <div class="row"><input id="gcName" placeholder="下级公司名"><select id="gcKind"><option value="equi">EquiLedger 实例</option><option value="third">第三方软件（金蝶/用友等）</option></select><input id="gcUrl" placeholder="https://sub.example.com（第三方填完整接口地址）" style="flex:1"><input id="gcTok" placeholder="只读浏览凭证（EquiLedger 填）" style="flex:1"><button onclick="groupAddChild()">登记并校验</button></div>
+      <div class="grid2">
+        <div><label>第三方请求方式</label><select id="gcMethod"><option>GET</option><option>POST</option></select></div>
+        <div><label>第三方请求头（JSON，如鉴权）</label><input id="gcHeaders" placeholder='{"Authorization":"Bearer …"}' style="width:100%"></div>
+      </div>
+      <div class="row"><input id="gcBody" placeholder="POST 请求体（JSON 字符串，GET 留空）" style="flex:1"></div>
+      <div class="row"><input id="gcMap" placeholder='字段映射 JSON（留空=对方已按标准快照形状提供），如 {"totalAssets":"Result.Rows.0.FAmount"}' style="flex:1"></div>
+      <p class="hint">第三方对接只读：本系统只调用对方查询接口，绝不写入对方软件。对方需开放 API 并提供只读账号/密钥；映射把对方返回的字段路径对应到 总资产/净资产/净利/员工数 等标准字段。</p>
+      ${table([['name', '公司'], ['kind', '类型'], ['base_url', '地址'], ['last_ok', '最近成功读取'], ['id', '操作']], kids, { kind: v => v === 'third' ? '第三方软件' : 'EquiLedger', id: v => `<button class="ghost" onclick="groupRemoveChild(${v})">移除</button>` })}
       <h3>向上级签发只读浏览凭证（本公司作为下级）</h3>
       <div class="row"><input id="ggParent" placeholder="上级公司名"><input id="ggDays" type="number" placeholder="有效天数(0=长期)" style="width:160px"><button onclick="groupGrant()">签发凭证</button></div>
       <div id="ggMsg" class="msg"></div>
@@ -1557,8 +1564,13 @@ async function bizStatus(recordId, status) {
 }
 // 1.9.6 集团树：登记下级 / 签发凭证 / 吊销 / 移除
 async function groupAddChild() {
-  try { await api('/api/group/children', 'POST', { name: $('gcName').value, baseUrl: $('gcUrl').value, token: $('gcTok').value }); alert('登记成功，凭证校验通过'); openTab('group'); }
-  catch (e) { alert(e.message); }
+  let headers = {}, map = {};
+  try { headers = $('gcHeaders').value.trim() ? JSON.parse($('gcHeaders').value) : {}; } catch { return alert('请求头不是合法 JSON'); }
+  try { map = $('gcMap').value.trim() ? JSON.parse($('gcMap').value) : {}; } catch { return alert('字段映射不是合法 JSON'); }
+  try {
+    await api('/api/group/children', 'POST', { name: $('gcName').value, kind: $('gcKind').value, baseUrl: $('gcUrl').value, token: $('gcTok').value, method: $('gcMethod').value, headers, body: $('gcBody').value, map });
+    alert('登记成功，接口校验通过'); openTab('group');
+  } catch (e) { alert(e.message); }
 }
 async function groupRemoveChild(id) {
   if (!confirm('移除该下级登记？（不影响下级实例本身）')) return;
