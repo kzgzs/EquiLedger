@@ -730,7 +730,34 @@ public static class Endpoints
                 pay.Add(new JsonObject { ["kind"] = "应付股利", ["ref"] = Pg.S(p["plan_id"]), ["amount"] = sum });
             }
             if (Pg.D(coms[0]["s"]) > 0) pay.Add(new JsonObject { ["kind"] = "应付提成", ["ref"] = "Pending", ["amount"] = Pg.D(coms[0]["s"]) });
-            return Results.Json(new { receivables = recv, payables = pay });
+            // 2.0.1 客户/供应商往来汇总（只读聚合，与账龄/应付同源）
+            var cust = recv.GroupBy(r => Pg.S(r["customer"])).Select(g => new JsonObject
+            {
+                ["customer"] = g.Key, ["orders"] = g.Count(),
+                ["balance"] = g.Sum(x => x["balance"]!.GetValue<decimal>())
+            }).ToArray();
+            var pos = await conn.Rows("SELECT po_no,supplier,paid_amount,items,status FROM proj.purchase_orders ORDER BY po_no");
+            var sup = new JsonArray();
+            foreach (var po in pos)
+            {
+                decimal val = 0;
+                var ins = await conn.Rows("SELECT accepted FROM proj.purchase_inspections WHERE po_no=@p", ("p", Pg.S(po["po_no"])));
+                var src = ins.Count > 0 ? ins.Select(i => Pg.J(i["accepted"])).ToList() : new List<JsonNode?> { Pg.J(po["items"]) };
+                foreach (var arr in src)
+                    foreach (var it in arr as JsonArray ?? new JsonArray())
+                    {
+                        var q = Convert.ToDecimal(it!["qty"]!.ToString()); var u = Convert.ToDecimal(it["unitPrice"]!.ToString());
+                        var r = it["taxRate"] is null ? 0m : Convert.ToDecimal(it["taxRate"]!.ToString());
+                        val += Math.Round(q * u, 2) + Math.Round(Math.Round(q * u, 2) * r, 2);
+                    }
+                var paid = Pg.D(po["paid_amount"]);
+                sup.Add(new JsonObject
+                {
+                    ["poNo"] = Pg.S(po["po_no"]), ["supplier"] = Pg.S(po["supplier"]),
+                    ["value"] = val, ["paid"] = paid, ["balance"] = Math.Max(0m, val - paid), ["status"] = Pg.S(po["status"])
+                });
+            }
+            return Results.Json(new { receivables = recv, payables = pay, customers = cust, suppliers = sup });
         });
 
         // ---------- 第四体系：资源管理（固资/库存/设备/生产/资源计划） ----------

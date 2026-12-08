@@ -63,4 +63,20 @@ public class ErpCostTests : IAsyncLifetime
         Assert.Equal(0m, await _f.ScalarD("SELECT COALESCE(SUM(debit),0) FROM proj.ledger WHERE account='Expense' AND memo LIKE '%销售扫码%'"));
         Assert.True((await _f.Verifier.Verify()).Ok);
     }
+
+    [Fact]
+    public async Task Collection_Over_Order_Rejected_And_Partial_Settles()
+    {
+        await _f.Found();
+        await _f.RecordResolution("RES-SO4", "SalesOrder");
+        await _f.Submit("SalesOrderConfirmed", "op", "RES-SO4", new JsonObject { ["orderId"] = "SO-4", ["customer"] = "客户Z", ["amount"] = 2000, ["employeeId"] = "e1" }, Fixture.Ev("销售合同"));
+        await _f.Submit("CollectionReceived", "op", null, new JsonObject { ["orderId"] = "SO-4", ["amount"] = 1500 }, Fixture.Ev("回款回单"));
+        var over = await _f.SubmitFails("CollectionReceived", "op", null, new JsonObject { ["orderId"] = "SO-4", ["amount"] = 600 }, Fixture.Ev("回款回单"));
+        Assert.Equal("OverCollection", over.Kind);
+        var noOrder = await _f.SubmitFails("CollectionReceived", "op", null, new JsonObject { ["orderId"] = "SO-NONE", ["amount"] = 100 }, Fixture.Ev("回款回单"));
+        Assert.Equal("NoOrder", noOrder.Kind);
+        await _f.Submit("CollectionReceived", "op", null, new JsonObject { ["orderId"] = "SO-4", ["amount"] = 500 }, Fixture.Ev("回款回单"));
+        Assert.Equal(0m, await _f.ScalarD("SELECT COALESCE(SUM(debit-credit),0) FROM proj.ledger WHERE account='AR'"));
+        Assert.True((await _f.Verifier.Verify()).Ok);
+    }
 }

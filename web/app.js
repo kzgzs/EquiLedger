@@ -360,7 +360,10 @@ const RENDER = {
       <span class="hint">合计 借 ${money(v.totalDebit)} / 贷 ${money(v.totalCredit)} · 依据：${(v.evidence || []).map(esc).join('、') || '无附件'}</span></div>`).join('')}
     <h3>应收应付台账</h3>
     <h4>应收（账龄）</h4>${table([['orderId', '订单'], ['customer', '客户'], ['balance', '未收'], ['aging', '账龄']], ap.receivables, { balance: money })}
-    <h4>应付</h4>${table([['kind', '类别'], ['ref', '引用'], ['amount', '金额']], ap.payables, { amount: money })}`;
+    <h4>应付</h4>${table([['kind', '类别'], ['ref', '引用'], ['amount', '金额']], ap.payables, { amount: money })}
+    <h4>客户往来汇总（未收合计）</h4>${table([['customer', '客户'], ['orders', '未结订单数'], ['balance', '未收合计']], ap.customers || [], { balance: money })}
+    <h4>供应商往来汇总（按采购单）</h4>${table([['poNo', '采购单'], ['supplier', '供应商'], ['value', '含税应付'], ['paid', '已付'], ['balance', '未付'], ['status', '状态']], ap.suppliers || [], { value: money, paid: money, balance: money })}
+    <p class="hint">客户/供应商汇总与上面账龄、应付同源：应收=订单确认−回款核销；应付=验收合格含税−已付。回款超订单金额、付款超未付应付都会被系统拒绝；多收/预付须另立订单或决议载明。</p>`;
     h += `<h3>纳税申报草稿（${esc(p)}，账本自动归集）</h3>` + table([['kind', '税种'], ['payable', '应纳税额']],
       [{ kind: '增值税', payable: tx.vat.payable }, { kind: '附加税费', payable: tx.surcharge.payable }, { kind: '企业所得税（标准税率草稿）', payable: tx.cit.payable }, { kind: '个税代扣', payable: tx.iit.payable }], { payable: money })
       + `<p class="hint">增值税销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}；附加=应纳增值税×12%；所得税=利润 ${money(tx.cit.profit)}×25%（小微优惠另行适用）；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`

@@ -584,6 +584,16 @@ public static class Guard
                     if (sb2.Count == 0 || Pg.D(sb2[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "销售出库库存不足（物料/仓库/数量填写有误，或留空不结转成本）");
                 }
                 break;
+            case "CollectionReceived":
+                // 2.0.1 销售到收款闭环：回款不得超订单金额（多收/预收须另立订单或决议载明）
+                {
+                    if (Pd("amount") <= 0) throw new GuardException("BadParams", "回款金额须为正");
+                    var so = await conn.Rows("SELECT amount,collected FROM proj.sales_orders WHERE order_id=@o", ("o", Ps("orderId")));
+                    if (so.Count == 0) throw new GuardException("NoOrder", "销售订单不存在");
+                    if (Pg.D(so[0]["collected"]) + Pd("amount") > Pg.D(so[0]["amount"]))
+                        throw new GuardException("OverCollection", $"回款累计超过订单金额（未收余额 {Pg.D(so[0]["amount"]) - Pg.D(so[0]["collected"])}）");
+                    break;
+                }
             case "StockCounted":
                 if (Pd("countedQty") < 0) throw new GuardException("BadParams", "盘点数量非负");
                 break;
