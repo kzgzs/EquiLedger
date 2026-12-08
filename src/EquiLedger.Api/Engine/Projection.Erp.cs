@@ -107,7 +107,7 @@ public static partial class Projection
         await c.Exec("UPDATE proj.stock_balances SET qty=qty-@q WHERE material_id=@m AND warehouse=@w", ("q", qty), ("m", mid), ("w", wh));
         await c.Exec("INSERT INTO proj.stock_moves(move_id,material_id,warehouse,direction,qty,unit_cost,amount,memo,source_event_id) VALUES(@id,@m,@w,'Out',@q,@u,@amt,@memo,@e)",
             ("id", $"SM-{c.Eid}"), ("m", mid), ("w", wh), ("q", qty), ("u", avg), ("amt", amt), ("memo", purpose), ("e", c.Evt.EventId));
-        var dr = purpose == "sale" ? "CostOfSales" : purpose == "production" ? "ProductionCost" : "Expense";
+        var dr = purpose is "sale" or "销售扫码出库" ? "CostOfSales" : purpose is "production" or "生产领料" ? "ProductionCost" : "Expense";
         await c.Ledger(c.Period, dr, amt, 0, $"出库 {mid}×{qty}（{purpose}）");
         await c.Ledger(c.Period, acc, 0, amt, $"出库 {mid}×{qty}（{wh}）");
         c.Impact($"出库 {mid}×{qty}→{dr}，成本 {amt}（移动加权）");

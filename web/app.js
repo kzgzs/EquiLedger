@@ -1181,7 +1181,7 @@ const TEMPLATES = {
   ShareholderDeceased: { partyId: 'bob' },
   DividendApproved: { planId: '在分红页查看候选稿编号' },
   DividendPaid: { planId: '方案编号' },
-  SalesOrderConfirmed: { orderId: 'SO-1', customer: '客户Y', amount: 200000, employeeId: 'e1' },
+  SalesOrderConfirmed: { orderId: 'SO-1', customer: '客户Y', amount: 200000, employeeId: 'e1', materialId: '', warehouse: '', qty: 0 },
   CollectionReceived: { orderId: 'SO-1', amount: 200000 },
   BankFlowImported: { flows: [{ flowId: 'F1', direction: 'In', counterparty: '客户X', amount: 1000000, flowDate: '2026-11-20', refEventId: null }] },
   PeriodClosed: { period: '2026-11' },
@@ -1610,6 +1610,23 @@ RENDER['hr'] = async () => {
   <p class="hint">全员人员档案（员工/管理层/董事长/股东/监事/操作员）在「企业资源 → 档案管理」：查看全部表单、点击展开详细档案；空白A4档案表可下载打印，填写并贴工作证式相片后高清拍照交操作员上传建档（表内不含登录名/密码字段）。</p>
   <div class="row"><button onclick="openTab('archives')">打开档案管理</button><button class="ghost" onclick="window.open('/archive-form.html','_blank')">下载空白档案表（A4打印）</button></div></div>`);
 };
+// 2.0.0 MRP 净需求测算：生产页置顶，订单剩余×BOM−库存→缺料采购建议（只读测算，不下单）
+const baseProd = RENDER['prod'];
+RENDER['prod'] = async () => {
+  await baseProd();
+  $('tabBody').insertAdjacentHTML('afterbegin', `<div class="panel"><h3>MRP 缺料测算（只读）</h3>
+  <div class="row"><input id="mrpOrder" placeholder="生产订单号，如 PO-1"><button onclick="mrpCalc()">测算缺料与采购估算</button></div>
+  <div id="mrpBox"></div>
+  <p class="hint">口径：订单未完成数量×单件用量−该物料全部仓库现有库存=缺料；估算金额按移动加权均价。测算不产生任何事件，采购仍走采购申请→审批→订单流程。</p></div>`);
+};
+async function mrpCalc() {
+  try {
+    const j = await api('/api/mrp?orderNo=' + encodeURIComponent($('mrpOrder').value));
+    $('mrpBox').innerHTML = `<p class="hint">订单 ${esc(j.orderNo)} 未完成 ${j.remain} 件</p>` +
+      table([['materialId', '物料'], ['need', '需求'], ['stock', '现有库存'], ['shortQty', '缺料'], ['avgCost', '加权均价'], ['estCost', '采购估算']], j.lines, { avgCost: money, estCost: money }) +
+      `<p><b>采购估算合计 ${money(j.totalEstCost)}</b></p>`;
+  } catch (e) { $('mrpBox').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+}
 const baseRes = RENDER['res'];
 RENDER['res'] = async () => {
   await baseRes();

@@ -1567,6 +1567,28 @@ public static class Endpoints
             catch (GuardException g) { return Results.Json(new { error = g.Message, kind = g.Kind }, statusCode: 403); }
         });
 
+        // 2.0.0 MRP 净需求测算（只读）：订单剩余×BOM−现有库存→缺料与采购估算
+        app.MapGet("/api/mrp", async (HttpRequest req, string orderNo) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var po = await conn.Rows("SELECT * FROM proj.production_orders WHERE order_no=@o", ("o", orderNo));
+            if (po.Count == 0) return Results.Json(new { error = "生产订单不存在" }, statusCode: 404);
+            var remain = Pg.D(po[0]["qty"]) - Pg.D(po[0]["completed_qty"]);
+            var lines = new List<object>(); var total = 0m;
+            foreach (var bl in Pg.J(po[0]["bom"]) as JsonArray ?? new JsonArray())
+            {
+                var mid = bl!["materialId"]!.GetValue<string>(); var need = Convert.ToDecimal(bl["qtyPer"]!.ToString()) * remain;
+                var st = await conn.Rows("SELECT qty,avg_cost FROM proj.stock_balances WHERE material_id=@m", ("m", mid));
+                var stock = st.Sum(r => Pg.D(r["qty"]));
+                var wavg = stock > 0 ? st.Sum(r => Pg.D(r["qty"]) * Pg.D(r["avg_cost"])) / stock : 0m;
+                var shortq = Math.Max(0, need - stock); var est = Math.Round(shortq * wavg, 2); total += est;
+                lines.Add(new { materialId = mid, need, stock, shortQty = shortq, avgCost = Math.Round(wavg, 4), estCost = est });
+            }
+            return Results.Json(new { orderNo, remain, lines, totalEstCost = total });
+        });
+
         // ---------- 1.9.6 集团树只读总览：各公司独立实例；上级持下级签发的只读凭证向下浏览，无任何操作权；下级无向上通道 ----------
         app.MapPost("/api/group/grant", async (HttpRequest req, JsonObject body) =>
         {

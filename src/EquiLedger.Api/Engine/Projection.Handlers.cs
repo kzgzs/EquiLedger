@@ -602,6 +602,12 @@ public static partial class Projection
             ("t", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
         await c.Ledger(c.Period, "AR", c.Pd("amount"), 0, $"应收确认 {c.Ps("orderId")}");
         await c.Ledger(c.Period, "Revenue", 0, c.Pd("amount"), $"收入确认 {c.Ps("orderId")}（提成规则版本已锁定）");
+        // 2.0.0 收入与成本配比：随单出库（移动加权）结转主营业务成本
+        if (c.Ps("materialId") != "")
+        {
+            c.P["purpose"] = "sale";
+            await StockIssued(c);
+        }
         c.Impact($"订单 {c.Ps("orderId")} 确认，提成按签单时规则版本 {ApplyCtx.RuleRef(rule)} 锁定，任何人无法追溯改比例");
     }
 

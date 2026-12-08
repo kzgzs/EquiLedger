@@ -576,6 +576,14 @@ public static class Guard
                     if (sb.Count == 0 || Pg.D(sb[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "库存不足");
                     break;
                 }
+            case "SalesOrderConfirmed":
+                // 2.0.0 销售成本配比：填了物料/仓库/数量即同步出库结转成本，库存不足拒绝
+                if (Ps("materialId") != "")
+                {
+                    var sb2 = await conn.Rows("SELECT qty FROM proj.stock_balances WHERE material_id=@m AND warehouse=@w", ("m", Ps("materialId")), ("w", Ps("warehouse")));
+                    if (sb2.Count == 0 || Pg.D(sb2[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "销售出库库存不足（物料/仓库/数量填写有误，或留空不结转成本）");
+                }
+                break;
             case "StockCounted":
                 if (Pd("countedQty") < 0) throw new GuardException("BadParams", "盘点数量非负");
                 break;
