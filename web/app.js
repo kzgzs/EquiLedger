@@ -602,12 +602,7 @@ const RENDER = {
     try { ov = await api('/api/group/overview'); } catch { }
     let h = `<h2>集团总览（只读向下 · 无操作权） <button class="ghost" onclick="printReport('集团总览')">导出本页 PDF</button></h2>
     <p class="hint">各公司均为独立 EquiLedger 实例（可分布全国/海外）。上级在此登记下级签发的“只读浏览凭证”，仅能<b>查看</b>下级汇总情况；集团通道不开放任何写接口，下级也没有查看上级的通道。下级操作员吊销凭证后，上级立即无法读取。</p>`;
-    h += (ov.children || []).length ? ov.children.map(k => k.ok ? `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag ok">在线</span>${k.kind === 'third' ? ' <span class="tag dim">第三方软件·只读</span>' : ''}</h3>
-      <p class="hint">${esc(k.baseUrl)} · 期间 ${esc(k.snapshot.period)} · ${esc(k.snapshot.company?.name || '')}（注册资本 ${money(k.snapshot.company?.registeredCapital)}）</p>
-      <div class="row"><span>总资产 ${money(k.snapshot.totalAssets)}</span><span>净资产 ${money(k.snapshot.totalEquity)}</span><span>本月净利 ${money(k.snapshot.netProfit)}</span><span>在职员工 ${k.snapshot.employeeCount}</span><span>未结待办 ${k.snapshot.openTodos}</span><span>事件入链 ${k.snapshot.eventCount}</span>${k.snapshot.balanced ? '<span class="tag ok">资产=负债+权益</span>' : '<span class="tag err">不平衡！</span>'}</div>
-      ${(k.snapshot.shareholders || []).length ? table([['name', '股东'], ['ratio', '持股比例'], ['status', '状态']], k.snapshot.shareholders, { ratio: v => (v * 100).toFixed(4) + '%' }) : '<p class="hint">对方未提供股东名册字段。</p>'}
-      <p class="hint">最近事件：${(k.snapshot.recentEvents || []).map(e => esc(EVENT_CN[e.type] || e.type)).join('、')}</p></div>`
-      : `<div class="panel m-card"><h3>${esc(k.name)} <span class="tag err">不可用</span></h3><p class="hint">${esc(k.error || '')}</p></div>`).join('') : '<p class="hint">尚未登记下级公司。</p>';
+    h += (ov.children || []).length ? ov.children.map(k => groupCard(k, 0)).join('') : '<p class="hint">尚未登记下级公司。</p>';
     if (isOp) {
       h += `<div class="panel"><h3>登记下级公司（EquiLedger 实例或第三方软件，登记时自动校验）</h3>
       <div class="row"><input id="gcName" placeholder="下级公司名"><select id="gcKind"><option value="equi">EquiLedger 实例</option><option value="third">第三方软件（金蝶/用友等）</option></select><input id="gcUrl" placeholder="https://sub.example.com（第三方填完整接口地址）" style="flex:1"><input id="gcTok" placeholder="只读浏览凭证（EquiLedger 填）" style="flex:1"><button onclick="groupAddChild()">登记并校验</button></div>
@@ -1289,6 +1284,19 @@ function evCsvSplit(line) {
     else cur += ch;
   }
   out.push(cur); return out.map(s => s.trim());
+}
+function groupCard(k, lvl) {
+  const pad = lvl * 18;
+  if (!k.ok) return `<div class="panel m-card" style="margin-left:${pad}px"><h3>${esc(k.name)} <span class="tag err">不可用</span></h3><p class="hint">${esc(k.error || '')}</p></div>`;
+  const s = k.snapshot || {};
+  let h = `<div class="panel m-card" style="margin-left:${pad}px"><h3>${esc(k.name)} <span class="tag ok">在线</span>${k.kind === 'third' ? ' <span class="tag dim">第三方软件·只读</span>' : ''}${lvl ? ` <span class="tag dim">第${lvl + 1}层下级</span>` : ''}</h3>
+    <p class="hint">${esc(k.baseUrl || '')} · 期间 ${esc(s.period)} · ${esc(s.company?.name || '')}（注册资本 ${money(s.company?.registeredCapital)}）</p>
+    <div class="row"><span>总资产 ${money(s.totalAssets)}</span><span>净资产 ${money(s.totalEquity)}</span><span>本月净利 ${money(s.netProfit)}</span><span>在职员工 ${s.employeeCount}</span><span>未结待办 ${s.openTodos}</span><span>事件入链 ${s.eventCount}</span>${s.balanced ? '<span class="tag ok">资产=负债+权益</span>' : '<span class="tag err">不平衡！</span>'}</div>
+    ${(s.shareholders || []).length ? table([['name', '股东'], ['ratio', '持股比例'], ['status', '状态']], s.shareholders, { ratio: v => (v * 100).toFixed(4) + '%' }) : '<p class="hint">对方未提供股东名册字段。</p>'}
+    <p class="hint">最近事件：${(s.recentEvents || []).map(e => esc(EVENT_CN[e.type] || e.type)).join('、')}</p>`;
+  const cs = s.childrenSummary || [];
+  if (cs.length) h += `<p class="hint">其下级公司（${cs.length} 家·逐层只读汇总，凭证各层自管、不出服务端）：</p>` + cs.map(c => groupCard(c, lvl + 1)).join('');
+  return h + '</div>';
 }
 async function evOcr() {
   const f = $('ocrFile') && $('ocrFile').files[0];

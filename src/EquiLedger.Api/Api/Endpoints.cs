@@ -15,9 +15,9 @@ public static class Endpoints
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string code, DateTime exp)> Captchas = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int n, DateTime until)> Lockouts = new();
     // 1.9.7 集团/第三方只读拉取：equi=标准快照接口；third=按配置的请求方式/头/体调用对方 API
-    private static async Task<HttpResponseMessage> GroupFetch(HttpClient http, string kind, string url, string token, string method, JsonObject headers, string reqBody)
+    private static async Task<HttpResponseMessage> GroupFetch(HttpClient http, string kind, string url, string token, string method, JsonObject headers, string reqBody, int depth = 0)
     {
-        var full = kind == "equi" ? url + "/api/group/snapshot?token=" + Uri.EscapeDataString(token) : url;
+        var full = kind == "equi" ? url + "/api/group/snapshot?token=" + Uri.EscapeDataString(token) + "&depth=" + depth : url;
         var msg = new HttpRequestMessage(method == "POST" ? HttpMethod.Post : HttpMethod.Get, full);
         foreach (var kv in headers) if (kv.Value != null) msg.Headers.TryAddWithoutValidation(kv.Key, kv.Value.ToString());
         if (method == "POST") msg.Content = new StringContent(reqBody, System.Text.Encoding.UTF8, "application/json");
@@ -34,6 +34,73 @@ public static class Endpoints
             else return null;
         }
         return cur;
+    }
+    // 2.2.2 第三方快照字段映射（ overview 与递归快照共用）
+    private static JsonObject GroupThirdSnap(JsonNode doc, JsonObject mp)
+    {
+        JsonNode? M(string key) => (mp[key] != null ? JPath(doc, mp[key]!.GetValue<string>()) : JPath(doc, key))?.DeepClone();
+        return new JsonObject
+        {
+            ["third"] = true,
+            ["company"] = new JsonObject { ["name"] = M("company.name") ?? "", ["registeredCapital"] = M("company.registeredCapital") ?? 0 },
+            ["period"] = M("period") ?? DateTime.UtcNow.ToString("yyyy-MM"),
+            ["totalAssets"] = M("totalAssets") ?? 0, ["totalLiabilities"] = M("totalLiabilities") ?? 0, ["totalEquity"] = M("totalEquity") ?? 0,
+            ["netProfit"] = M("netProfit") ?? 0, ["employeeCount"] = M("employeeCount") ?? 0, ["openTodos"] = M("openTodos") ?? 0, ["eventCount"] = M("eventCount") ?? 0,
+            ["balanced"] = M("balanced") ?? true,
+            ["shareholders"] = M("shareholders") ?? new JsonArray(),
+            ["recentEvents"] = M("recentEvents") ?? new JsonArray()
+        };
+    }
+    // 2.2.2 递归只读快照：depth>0 时逐层下拉直接下级的快照（凭证逐跳保管、不出服务端）；depth 上限防环
+    public static async Task<JsonObject> GroupSnapshot(Db db, int depth)
+    {
+        await using var conn = db.App();
+        var company = (await conn.Rows("SELECT name,registered_capital FROM proj.company WHERE id=1")).FirstOrDefault();
+        var period = DateTime.UtcNow.ToString("yyyy-MM");
+        var all = await conn.Rows("SELECT * FROM proj.ledger ORDER BY id");
+        var chart = await conn.Rows("SELECT * FROM proj.chart_of_accounts ORDER BY code");
+        var cum = Finance.Sums(all, r => Pg.S(r["period"]).CompareTo(period) <= 0);
+        var per = Finance.Sums(all, r => Pg.S(r["period"]) == period);
+        var bs = Finance.BalanceSheet(cum, chart); var inc = Finance.Income(per, per, chart);
+        var cap = await conn.Rows(@"SELECT cp.party_id,pa.name,cp.ratio,cp.status FROM proj.cap_positions cp JOIN proj.parties pa ON pa.party_id=cp.party_id
+            WHERE cp.cap_version=(SELECT MAX(version) FROM proj.cap_versions) ORDER BY cp.ratio DESC");
+        var empCount = await conn.Scalar("SELECT COUNT(*) FROM proj.employees WHERE leave_date IS NULL");
+        var todoCount = await conn.Scalar("SELECT COUNT(*) FROM proj.todos WHERE status='Open'");
+        var evCount = await conn.Scalar("SELECT COUNT(*) FROM events.event_log");
+        var recent = await conn.Rows("SELECT event_type,occurred_at FROM events.event_log ORDER BY seq DESC LIMIT 10");
+        var snap = new JsonObject
+        {
+            ["company"] = company is null ? null : new JsonObject { ["name"] = Pg.S(company["name"]), ["registeredCapital"] = Pg.D(company["registered_capital"]) },
+            ["period"] = period, ["totalAssets"] = bs["totalAssets"]?.DeepClone(), ["totalLiabilities"] = bs["totalLiabilities"]?.DeepClone(), ["totalEquity"] = bs["totalEquity"]?.DeepClone(), ["balanced"] = bs["balanced"]?.DeepClone(),
+            ["netProfit"] = inc["period"]?["netProfit"]?.DeepClone(),
+            ["shareholders"] = new JsonArray(cap.Select(r => (JsonNode)new JsonObject { ["partyId"] = Pg.S(r["party_id"]), ["name"] = Pg.S(r["name"]), ["ratio"] = Pg.D(r["ratio"]), ["status"] = Pg.S(r["status"]) }).ToArray()),
+            ["employeeCount"] = Convert.ToInt64(empCount), ["openTodos"] = Convert.ToInt64(todoCount), ["eventCount"] = Convert.ToInt64(evCount),
+            ["recentEvents"] = new JsonArray(recent.Select(r => (JsonNode)new JsonObject { ["type"] = Pg.S(r["event_type"]), ["at"] = r["occurred_at"]?.ToString() }).ToArray())
+        };
+        if (depth > 0)
+        {
+            var kids = await conn.Rows("SELECT * FROM proj.group_children WHERE enabled=TRUE ORDER BY id");
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            var arr = new JsonArray();
+            foreach (var k in kids)
+            {
+                var kind = Pg.S(k["kind"]);
+                try
+                {
+                    var resp = await GroupFetch(http, kind, Pg.S(k["base_url"]), Pg.S(k["token"]), Pg.S(k["http_method"]),
+                        (Pg.J(k["auth_headers"]) as JsonObject) ?? new JsonObject(), Pg.S(k["req_body"]), depth - 1);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
+                        arr.Add(new JsonObject { ["name"] = Pg.S(k["name"]), ["kind"] = kind, ["ok"] = true, ["snapshot"] = kind == "third" ? GroupThirdSnap(doc, (Pg.J(k["map"]) as JsonObject) ?? new JsonObject()) : doc });
+                    }
+                    else arr.Add(new JsonObject { ["name"] = Pg.S(k["name"]), ["kind"] = kind, ["ok"] = false, ["error"] = $"下级拒绝（{(int)resp.StatusCode}）：凭证可能已被吊销" });
+                }
+                catch (Exception ex) { arr.Add(new JsonObject { ["name"] = Pg.S(k["name"]), ["kind"] = kind, ["ok"] = false, ["error"] = "无法连接：" + ex.Message }); }
+            }
+            snap["childrenSummary"] = arr;
+        }
+        return snap;
     }
     private static async Task<Caller?> Auth(HttpRequest req, Db db)
     {
@@ -1748,36 +1815,15 @@ public static class Endpoints
             await conn.Exec("UPDATE proj.group_grants SET enabled=FALSE WHERE id=@i", ("i", body["id"]?.GetValue<long>() ?? 0));
             return Results.Json(new { ok = true });
         });
-        // 下级快照：凭证鉴权（非登录会话）、只读、汇总口径，不含身份证/银行账号等个人敏感字段
-        app.MapGet("/api/group/snapshot", async (string token) =>
+        // 下级快照：凭证鉴权（非登录会话）、只读、汇总口径，不含身份证/银行账号等个人敏感字段；depth 递归看穿下层（上限4防环）
+        app.MapGet("/api/group/snapshot", async (string token, int depth) =>
         {
             await using var conn = db.App();
             var g = await conn.Rows("SELECT id,enabled,expires_at FROM proj.group_grants WHERE token=@t", ("t", token ?? ""));
             if (g.Count == 0 || !(bool)g[0]["enabled"]! || (g[0]["expires_at"] is DateTime exd && exd < DateTime.UtcNow))
                 return Results.Json(new { error = "凭证无效或已吊销" }, statusCode: 403);
             await conn.Exec("UPDATE proj.group_grants SET last_used=NOW() WHERE id=@i", ("i", g[0]["id"]));
-            var company = (await conn.Rows("SELECT name,registered_capital FROM proj.company WHERE id=1")).FirstOrDefault();
-            var period = DateTime.UtcNow.ToString("yyyy-MM");
-            var all = await conn.Rows("SELECT * FROM proj.ledger ORDER BY id");
-            var chart = await conn.Rows("SELECT * FROM proj.chart_of_accounts ORDER BY code");
-            var cum = Finance.Sums(all, r => Pg.S(r["period"]).CompareTo(period) <= 0);
-            var per = Finance.Sums(all, r => Pg.S(r["period"]) == period);
-            var bs = Finance.BalanceSheet(cum, chart); var inc = Finance.Income(per, per, chart);
-            var cap = await conn.Rows(@"SELECT cp.party_id,pa.name,cp.ratio,cp.status FROM proj.cap_positions cp JOIN proj.parties pa ON pa.party_id=cp.party_id
-                WHERE cp.cap_version=(SELECT MAX(version) FROM proj.cap_versions) ORDER BY cp.ratio DESC");
-            var empCount = await conn.Scalar("SELECT COUNT(*) FROM proj.employees WHERE leave_date IS NULL");
-            var todoCount = await conn.Scalar("SELECT COUNT(*) FROM proj.todos WHERE status='Open'");
-            var evCount = await conn.Scalar("SELECT COUNT(*) FROM events.event_log");
-            var recent = await conn.Rows("SELECT event_type,occurred_at FROM events.event_log ORDER BY seq DESC LIMIT 10");
-            return Results.Json(new
-            {
-                company = company is null ? null : new { name = Pg.S(company["name"]), registeredCapital = Pg.D(company["registered_capital"]) },
-                period, totalAssets = bs["totalAssets"], totalLiabilities = bs["totalLiabilities"], totalEquity = bs["totalEquity"], balanced = bs["balanced"],
-                netProfit = inc["period"]?["netProfit"],
-                shareholders = cap.Select(r => new { partyId = Pg.S(r["party_id"]), name = Pg.S(r["name"]), ratio = Pg.D(r["ratio"]), status = Pg.S(r["status"]) }),
-                employeeCount = Convert.ToInt64(empCount), openTodos = Convert.ToInt64(todoCount), eventCount = Convert.ToInt64(evCount),
-                recentEvents = recent.Select(r => new { type = Pg.S(r["event_type"]), at = r["occurred_at"] })
-            });
+            return Results.Json(await GroupSnapshot(db, Math.Clamp(depth, 0, 4)));
         });
         app.MapPost("/api/group/children", async (HttpRequest req, JsonObject body) =>
         {
@@ -1835,28 +1881,11 @@ public static class Endpoints
                 try
                 {
                     var resp = await GroupFetch(http, kind, Pg.S(k["base_url"]), Pg.S(k["token"]), Pg.S(k["http_method"]),
-                        (Pg.J(k["auth_headers"]) as JsonObject) ?? new JsonObject(), Pg.S(k["req_body"]));
+                        (Pg.J(k["auth_headers"]) as JsonObject) ?? new JsonObject(), Pg.S(k["req_body"]), 3);
                     if (resp.IsSuccessStatusCode)
                     {
                         var doc = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
-                        JsonNode snap = doc;
-                        if (kind == "third")
-                        {
-                            // 第三方软件：按字段路径映射到标准快照形状；map 为空=对方已按标准形状提供
-                            var mp = (Pg.J(k["map"]) as JsonObject) ?? new JsonObject();
-                            JsonNode? M(string key) => (mp[key] != null ? JPath(doc, mp[key]!.GetValue<string>()) : JPath(doc, key))?.DeepClone();
-                            snap = new JsonObject
-                            {
-                                ["third"] = true,
-                                ["company"] = new JsonObject { ["name"] = M("company.name") ?? "", ["registeredCapital"] = M("company.registeredCapital") ?? 0 },
-                                ["period"] = M("period") ?? DateTime.UtcNow.ToString("yyyy-MM"),
-                                ["totalAssets"] = M("totalAssets") ?? 0, ["totalLiabilities"] = M("totalLiabilities") ?? 0, ["totalEquity"] = M("totalEquity") ?? 0,
-                                ["netProfit"] = M("netProfit") ?? 0, ["employeeCount"] = M("employeeCount") ?? 0, ["openTodos"] = M("openTodos") ?? 0, ["eventCount"] = M("eventCount") ?? 0,
-                                ["balanced"] = M("balanced") ?? true,
-                                ["shareholders"] = M("shareholders") ?? new JsonArray(),
-                                ["recentEvents"] = M("recentEvents") ?? new JsonArray()
-                            };
-                        }
+                        JsonNode snap = kind == "third" ? GroupThirdSnap(doc, (Pg.J(k["map"]) as JsonObject) ?? new JsonObject()) : doc;
                         list.Add(new { id, name = Pg.S(k["name"]), baseUrl = Pg.S(k["base_url"]), kind, ok = true, snapshot = snap });
                         await conn.Exec("UPDATE proj.group_children SET last_ok=NOW() WHERE id=@i", ("i", id));
                     }
