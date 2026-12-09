@@ -600,9 +600,24 @@ const RENDER = {
     if (isOp) { try { grants = await api('/api/group/grants'); kids = await api('/api/group/children'); } catch { } }
     let ov = { children: [] };
     try { ov = await api('/api/group/overview'); } catch { }
+    let cons = null, internals = [];
+    try { cons = await api('/api/group/consolidated'); } catch { }
+    if (isOp) { try { internals = await api('/api/group/internal-parties'); } catch { } }
     let h = `<h2>集团总览（只读向下 · 无操作权） <button class="ghost" onclick="printReport('集团总览')">导出本页 PDF</button></h2>
     <p class="hint">各公司均为独立 EquiLedger 实例（可分布全国/海外）。上级在此登记下级签发的“只读浏览凭证”，仅能<b>查看</b>下级汇总情况；集团通道不开放任何写接口，下级也没有查看上级的通道。下级操作员吊销凭证后，上级立即无法读取。</p>`;
     h += (ov.children || []).length ? ov.children.map(k => groupCard(k, 0)).join('') : '<p class="hint">尚未登记下级公司。</p>';
+    if (cons) {
+      const s = cons.sums, cd = cons.consolidated, ca = cons.candidates;
+      h += `<div class="panel"><h3>集团合并报表工作底稿（${cons.nodeCount} 层公司只读加总 · 抵消由操作员确认） <button class="ghost" onclick="printReport('集团合并工作底稿')">导出本页 PDF</button></h3>
+      <p class="hint">合并数＝各层快照简单加总 − 已登记抵消分录。内部应收/应付候选按各层「内部往来名录」自动提取（名称须与对方账面客户/供应商一致），可一键登记；其余抵消（内部收入/成本、未实现利润、内部投资/权益）由操作员凭凭据登记，系统不自动猜测。</p>
+      ${table([['name', '公司'], ['assets', '总资产'], ['liabilities', '总负债'], ['equity', '净资产'], ['netProfit', '本月净利'], ['internalReceivable', '内部应收候选'], ['internalPayable', '内部应付候选']], cons.nodes, { assets: money, liabilities: money, equity: money, netProfit: money, internalReceivable: money, internalPayable: money })}
+      <div class="row"><span>加总：总资产 ${money(s.assets)}</span><span>总负债 ${money(s.liabilities)}</span><span>净资产 ${money(s.equity)}</span><span>净利 ${money(s.netProfit)}</span></div>
+      <div class="row"><span>内部应收候选合计 ${money(ca.internalReceivable)}</span>${isOp && ca.internalReceivable > 0 ? `<button class="ghost" onclick="consAuto('InternalReceivable',${ca.internalReceivable})">一键登记抵消</button>` : ''}<span>内部应付候选合计 ${money(ca.internalPayable)}</span>${isOp && ca.internalPayable > 0 ? `<button class="ghost" onclick="consAuto('InternalPayable',${ca.internalPayable})">一键登记抵消</button>` : ''}</div>
+      <div class="row"><span><b>合并后：总资产 ${money(cd.assets)}</b></span><span><b>总负债 ${money(cd.liabilities)}</b></span><span><b>净资产 ${money(cd.equity)}</b></span><span><b>净利 ${money(cd.netProfit)}</b></span></div>
+      ${table([['kind', '抵消种类'], ['amount', '金额'], ['note', '依据备注'], ['created_at', '登记时间'], ['id', '操作']], cons.entries, { kind: v => (cons.kinds.find(k => k.kind === v) || {}).cn || v, amount: money, id: v => isOp ? `<button class="ghost" onclick="consDel(${v})">删除</button>` : '' })}
+      ${isOp ? `<div class="row"><select id="ceKind">${cons.kinds.map(k => `<option value="${k.kind}">${k.cn}（${k.effect}）</option>`).join('')}</select><input id="ceAmount" type="number" step="0.01" placeholder="抵消金额" style="width:160px"><input id="ceNote" placeholder="内部交易凭据备注（合同号/流水号）" style="flex:1"><button onclick="consAdd()">登记抵消分录</button></div>` : ''}
+      </div>`;
+    }
     if (isOp) {
       h += `<div class="panel"><h3>登记下级公司（EquiLedger 实例或第三方软件，登记时自动校验）</h3>
       <div class="row"><input id="gcName" placeholder="下级公司名"><select id="gcKind"><option value="equi">EquiLedger 实例</option><option value="third">第三方软件（金蝶/用友等）</option></select><input id="gcUrl" placeholder="https://sub.example.com（第三方填完整接口地址）" style="flex:1"><input id="gcTok" placeholder="只读浏览凭证（EquiLedger 填）" style="flex:1"><button onclick="groupAddChild()">登记并校验</button></div>
@@ -614,6 +629,9 @@ const RENDER = {
       <div class="row"><input id="gcMap" placeholder='字段映射 JSON（留空=对方已按标准快照形状提供），如 {"totalAssets":"Result.Rows.0.FAmount"}' style="flex:1"></div>
       <p class="hint">第三方对接只读：本系统只调用对方查询接口，绝不写入对方软件。对方需开放 API 并提供只读账号/密钥；映射把对方返回的字段路径对应到 总资产/净资产/净利/员工数 等标准字段。</p>
       ${table([['name', '公司'], ['kind', '类型'], ['base_url', '地址'], ['last_ok', '最近成功读取'], ['id', '操作']], kids, { kind: v => v === 'third' ? '第三方软件' : 'EquiLedger', id: v => `<button class="ghost" onclick="groupRemoveChild(${v})">移除</button>` })}
+      <h3>集团内部往来对象名录（本公司账面客户/供应商中的集团内公司）</h3>
+      <div class="row"><input id="ipName" placeholder="内部公司名（须与账面客户/供应商名称一致）"><input id="ipNote" placeholder="备注（如：控股B／孙公司C）" style="flex:1"><button onclick="groupAddInternal()">加入名录</button></div>
+      ${table([['name', '内部公司'], ['note', '备注'], ['added_at', '加入时间'], ['id', '操作']], internals, { id: v => `<button class="ghost" onclick="groupDelInternal(${v})">移除</button>` })}
       <h3>向上级签发只读浏览凭证（本公司作为下级）</h3>
       <div class="row"><input id="ggParent" placeholder="上级公司名"><input id="ggDays" type="number" placeholder="有效天数(0=长期)" style="width:160px"><button onclick="groupGrant()">签发凭证</button></div>
       <div id="ggMsg" class="msg"></div>
@@ -1601,6 +1619,24 @@ async function bizStatus(recordId, status) {
   try { await api('/api/biz-status', 'POST', { recordId, status, note: '' }); openTab(curTab); } catch (e) { alert(e.message); }
 }
 // 1.9.6 集团树：登记下级 / 签发凭证 / 吊销 / 移除
+async function groupAddInternal() {
+  try { await api('/api/group/internal-parties', 'POST', { name: $('ipName').value, note: $('ipNote').value }); openTab('group'); } catch (e) { alert(e.message); }
+}
+async function groupDelInternal(id) {
+  if (!confirm('移除该内部往来对象？候选提取将不再包含它')) return;
+  try { await api('/api/group/internal-parties/delete', 'POST', { id }); openTab('group'); } catch (e) { alert(e.message); }
+}
+async function consAdd() {
+  try { await api('/api/group/eliminations', 'POST', { kind: $('ceKind').value, amount: parseFloat($('ceAmount').value || '0'), note: $('ceNote').value }); openTab('group'); } catch (e) { alert(e.message); }
+}
+async function consAuto(kind, amount) {
+  if (!confirm('按候选合计 ' + amount + ' 登记抵消分录？登记前请核对内部交易凭据')) return;
+  try { await api('/api/group/eliminations', 'POST', { kind, amount, note: '按内部往来候选一键登记' }); openTab('group'); } catch (e) { alert(e.message); }
+}
+async function consDel(id) {
+  if (!confirm('删除该抵消分录？合并数将回加')) return;
+  try { await api('/api/group/eliminations/delete', 'POST', { id }); openTab('group'); } catch (e) { alert(e.message); }
+}
 async function groupAddChild() {
   let headers = {}, map = {};
   try { headers = $('gcHeaders').value.trim() ? JSON.parse($('gcHeaders').value) : {}; } catch { return alert('请求头不是合法 JSON'); }

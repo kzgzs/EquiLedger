@@ -51,6 +51,21 @@ public static class Endpoints
             ["recentEvents"] = M("recentEvents") ?? new JsonArray()
         };
     }
+    // 2.2.3 采购单含税估值（验收优先，与 /api/arap 同口径）
+    private static async Task<decimal> PoValue(Npgsql.NpgsqlConnection conn, Dictionary<string, object?> po)
+    {
+        decimal val = 0;
+        var ins = await conn.Rows("SELECT accepted FROM proj.purchase_inspections WHERE po_no=@p", ("p", Pg.S(po["po_no"])));
+        var src = ins.Count > 0 ? ins.Select(i => Pg.J(i["accepted"])).ToList() : new List<JsonNode> { Pg.J(po["items"]) };
+        foreach (var arr in src)
+            foreach (var it in arr as JsonArray ?? new JsonArray())
+            {
+                var q = Convert.ToDecimal(it!["qty"]!.ToString()); var u = Convert.ToDecimal(it["unitPrice"]!.ToString());
+                var r = it["taxRate"] is null ? 0m : Convert.ToDecimal(it["taxRate"]!.ToString());
+                val += Math.Round(q * u, 2) + Math.Round(Math.Round(q * u, 2) * r, 2);
+            }
+        return val;
+    }
     // 2.2.2 递归只读快照：depth>0 时逐层下拉直接下级的快照（凭证逐跳保管、不出服务端）；depth 上限防环
     public static async Task<JsonObject> GroupSnapshot(Db db, int depth)
     {
@@ -68,6 +83,16 @@ public static class Endpoints
         var todoCount = await conn.Scalar("SELECT COUNT(*) FROM proj.todos WHERE status='Open'");
         var evCount = await conn.Scalar("SELECT COUNT(*) FROM events.event_log");
         var recent = await conn.Rows("SELECT event_type,occurred_at FROM events.event_log ORDER BY seq DESC LIMIT 10");
+        // 2.2.3 内部往来候选：按本层"集团内部往来对象名录"提取未收/未付余额（供合并工作底稿一键抵消）
+        var internals = (await conn.Rows("SELECT name FROM proj.group_internal_parties")).Select(r => Pg.S(r["name"])).ToHashSet();
+        decimal iRecv = 0, iPay = 0;
+        if (internals.Count > 0)
+        {
+            foreach (var o in await conn.Rows("SELECT customer,amount,collected FROM proj.sales_orders"))
+                if (internals.Contains(Pg.S(o["customer"]))) iRecv += Pg.D(o["amount"]) - Pg.D(o["collected"]);
+            foreach (var po in await conn.Rows("SELECT po_no,supplier,paid_amount,items FROM proj.purchase_orders"))
+                if (internals.Contains(Pg.S(po["supplier"]))) iPay += Math.Max(0, await PoValue(conn, po) - Pg.D(po["paid_amount"]));
+        }
         var snap = new JsonObject
         {
             ["company"] = company is null ? null : new JsonObject { ["name"] = Pg.S(company["name"]), ["registeredCapital"] = Pg.D(company["registered_capital"]) },
@@ -77,6 +102,8 @@ public static class Endpoints
             ["employeeCount"] = Convert.ToInt64(empCount), ["openTodos"] = Convert.ToInt64(todoCount), ["eventCount"] = Convert.ToInt64(evCount),
             ["recentEvents"] = new JsonArray(recent.Select(r => (JsonNode)new JsonObject { ["type"] = Pg.S(r["event_type"]), ["at"] = r["occurred_at"]?.ToString() }).ToArray())
         };
+        snap["internalReceivable"] = iRecv;
+        snap["internalPayable"] = iPay;
         if (depth > 0)
         {
             var kids = await conn.Rows("SELECT * FROM proj.group_children WHERE enabled=TRUE ORDER BY id");
@@ -1894,6 +1921,86 @@ public static class Endpoints
                 catch (Exception ex) { list.Add(new { id, name = Pg.S(k["name"]), kind, ok = false, error = "无法连接：" + ex.Message }); }
             }
             return Results.Json(new { children = list });
+        });
+        // 2.2.3 集团内部往来对象名录（运营配置，操作员维护；各层自管，用于提取内部应收/应付候选）
+        app.MapGet("/api/group/internal-parties", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(await conn.Rows("SELECT id,name,note,added_at FROM proj.group_internal_parties ORDER BY id"));
+        });
+        app.MapPost("/api/group/internal-parties", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可维护内部往来名录");
+            var name = (body["name"]?.GetValue<string>() ?? "").Trim();
+            if (name == "") return Results.Json(new { error = "请填写内部公司名（须与对方账面客户/供应商名称一致）" }, statusCode: 400);
+            await using var conn = db.App();
+            await conn.Exec("INSERT INTO proj.group_internal_parties(name,note) VALUES(@n,@no) ON CONFLICT (name) DO UPDATE SET note=@no",
+                ("n", name), ("no", body["note"]?.GetValue<string>() ?? ""));
+            return Results.Json(new { ok = true });
+        });
+        app.MapPost("/api/group/internal-parties/delete", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可维护内部往来名录");
+            await using var conn = db.App();
+            await conn.Exec("DELETE FROM proj.group_internal_parties WHERE id=@i", ("i", body["id"]?.GetValue<long>() ?? 0));
+            return Results.Json(new { ok = true });
+        });
+        // 2.2.3 抵消分录（操作员凭内部交易凭据登记；合并数=简单加总−已登记分录，系统不自动猜测）
+        app.MapPost("/api/group/eliminations", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可登记抵消分录");
+            var kind = body["kind"]?.GetValue<string>() ?? "";
+            var amount = decimal.TryParse(body["amount"]?.ToString(), out var am) ? am : 0;
+            if (!EquiLedger.Engine.ConsolidationPolicy.ValidKind(kind) || amount <= 0)
+                return Results.Json(new { error = "抵消种类无效或金额须大于0" }, statusCode: 400);
+            await using var conn = db.App();
+            await conn.Exec("INSERT INTO proj.group_eliminations(kind,amount,note) VALUES(@k,@a,@n)",
+                ("k", kind), ("a", amount), ("n", body["note"]?.GetValue<string>() ?? ""));
+            return Results.Json(new { ok = true });
+        });
+        app.MapPost("/api/group/eliminations/delete", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可删除抵消分录");
+            await using var conn = db.App();
+            await conn.Exec("DELETE FROM proj.group_eliminations WHERE id=@i", ("i", body["id"]?.GetValue<long>() ?? 0));
+            return Results.Json(new { ok = true });
+        });
+        // 2.2.3 合并工作底稿：本层＋全链快照简单加总，列内部往来候选与已登记抵消，输出合并后四数（只读）
+        app.MapGet("/api/group/consolidated", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role is not ("Operator" or "Chairman" or "Director" or "Supervisor" or "Shareholder")) return Deny("无权访问");
+            var self = await GroupSnapshot(db, 0);
+            var tree = await GroupSnapshot(db, 3);
+            var nodes = new List<JsonObject> { self };
+            void Walk(JsonNode? n)
+            {
+                foreach (var k in n?["childrenSummary"] as JsonArray ?? new JsonArray())
+                    if (k?["ok"]?.GetValue<bool>() == true && k["snapshot"] is JsonObject s) { nodes.Add(s); Walk(s); }
+            }
+            Walk(tree);
+            decimal Sum(string key) => nodes.Sum(n => n[key] is JsonValue v && v.TryGetValue(out decimal d) ? d : 0m);
+            var assets = Sum("totalAssets"); var liab = Sum("totalLiabilities"); var equity = Sum("totalEquity"); var profit = Sum("netProfit");
+            await using var conn = db.App();
+            var erows = await conn.Rows("SELECT id,kind,amount,note,created_at FROM proj.group_eliminations ORDER BY id");
+            var entries = erows.Select(r => (kind: Pg.S(r["kind"]), amount: Pg.D(r["amount"]))).ToList();
+            var cons = EquiLedger.Engine.ConsolidationPolicy.Apply(assets, liab, equity, profit, entries);
+            return Results.Json(new
+            {
+                nodeCount = nodes.Count,
+                sums = new JsonObject { ["assets"] = assets, ["liabilities"] = liab, ["equity"] = equity, ["netProfit"] = profit },
+                candidates = new JsonObject { ["internalReceivable"] = Sum("internalReceivable"), ["internalPayable"] = Sum("internalPayable") },
+                entries = erows,
+                consolidated = cons,
+                kinds = EquiLedger.Engine.ConsolidationPolicy.Kinds.Select(k => new { kind = k.kind, cn = k.cn, effect = k.effect }),
+                nodes = nodes.Select(n => new { name = n["company"]?["name"]?.ToString() ?? "本公司", assets = n["totalAssets"], liabilities = n["totalLiabilities"], equity = n["totalEquity"], netProfit = n["netProfit"], internalReceivable = n["internalReceivable"], internalPayable = n["internalPayable"] })
+            });
         });
 
         // ---------- 1.7.0 统一签署体系：印章与电子签章管理 + 签署档案 + Passkey 本地生物验证 ----------

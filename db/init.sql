@@ -814,3 +814,19 @@ SELECT 'SG' || substring(replace(e.event_id::text,'-','') from 1 for 10) || e.ac
 FROM events.event_log e JOIN proj.resolutions r ON r.resolution_no = e.payload->>'resolutionNo'
 WHERE e.event_type='ResolutionVoted' AND COALESCE(e.payload->>'signatureHash','') <> ''
   AND NOT EXISTS (SELECT 1 FROM proj.sign_records s WHERE s.sign_id = 'SG' || substring(replace(e.event_id::text,'-','') from 1 for 10) || e.actor_id);
+-- 2.2.3 集团合并报表：内部往来对象名录与抵消分录（运营配置表，与 group_children 同性质，不参与重放比对）
+CREATE TABLE IF NOT EXISTS proj.group_internal_parties (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    note TEXT NOT NULL DEFAULT '',
+    added_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS proj.group_eliminations (
+    id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    amount NUMERIC(18,2) NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON proj.group_internal_parties, proj.group_eliminations TO equi_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA proj TO equi_app;
