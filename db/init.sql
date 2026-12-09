@@ -177,9 +177,15 @@ CREATE TABLE IF NOT EXISTS proj.contracts (
     category TEXT NOT NULL, contract_type TEXT NOT NULL,
     parties JSONB NOT NULL, secrecy TEXT NOT NULL, -- Public/Internal/Restricted/Private
     doc_hash TEXT NOT NULL, clause_rule_ids JSONB NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL,               -- Signed/Superseded/Terminated
+    status TEXT NOT NULL,               -- Signed/Superseded/Terminated/Renewed/Archived
     signed_at TIMESTAMPTZ, expires_on DATE,
     supplement_of TEXT,
+    source_event_id UUID NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proj.contract_milestones (
+    id BIGSERIAL PRIMARY KEY,
+    contract_id TEXT NOT NULL, milestone TEXT NOT NULL,
+    performed_on DATE NOT NULL, amount NUMERIC(18,2) NOT NULL DEFAULT 0,
     source_event_id UUID NOT NULL
 );
 CREATE TABLE IF NOT EXISTS proj.module_states (

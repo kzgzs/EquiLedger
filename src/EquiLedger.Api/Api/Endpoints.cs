@@ -1235,7 +1235,23 @@ public static class Endpoints
                 return c.PartyId != null && Pg.S(r["parties"]).Contains(c.PartyId);
             });
             var employees = await conn.Rows("SELECT e.employee_id,e.name FROM proj.employees e WHERE e.leave_date IS NULL AND NOT EXISTS (SELECT 1 FROM proj.contracts ct WHERE ct.contract_type='劳动合同' AND ct.status='Signed' AND ct.parties::text LIKE '%'||e.party_id||'%')");
-            return Results.Json(new { contracts = JRows(filtered), missingLaborContract = JRows(employees) });
+            // 2.1.0 合同全生命周期：剩余天数＋履约里程碑（只读）
+            var ms = await conn.Rows("SELECT contract_id,milestone,performed_on,amount FROM proj.contract_milestones ORDER BY id");
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var enriched = filtered.Select(r =>
+            {
+                var d = new Dictionary<string, object?>(r);
+                d["daysLeft"] = r["expires_on"] is DateTime exd ? (int?)(DateOnly.FromDateTime(exd).DayNumber - today.DayNumber) : null;
+                d["milestones"] = ms.Where(m => Pg.S(m["contract_id"]) == Pg.S(r["contract_id"]))
+                    .Select(m => new Dictionary<string, object?>
+                    {
+                        ["milestone"] = Pg.S(m["milestone"]),
+                        ["performedOn"] = DateOnly.FromDateTime((DateTime)m["performed_on"]!).ToString(),
+                        ["amount"] = Pg.D(m["amount"])
+                    }).ToList();
+                return d;
+            });
+            return Results.Json(new { contracts = JRows(enriched), missingLaborContract = JRows(employees) });
         });
 
         app.MapPost("/api/contracts/{id}/access", async (HttpRequest req, string id, JsonObject body) =>

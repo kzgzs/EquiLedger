@@ -59,6 +59,7 @@ public static class Guard
     private static readonly HashSet<string> ExecutionOrCollection = new()
     {
         "CapitalPaidIn", "DividendPaid", "CollectionReceived", "RevenueRecorded",
+        "ContractMilestonePerformed", "ContractArchived",
         "PayrollRun", "BankFlowImported", "EvidenceUploaded", "RelationDeclared", "InvestorQualified", "ShareholderDeceased", "TodoCompleted", "LegalEntryAdded", "InvestmentReturnReceived", "PayrollPaid",
         "FixedAssetAcquired", "FixedAssetDepreciationRun", "StockReceived", "StockIssued", "StockCounted", "MaterialDefined", "WarehouseDefined", "EquipmentRegistered", "ProductionCompleted",
         "PurchaseRequested", "PurchaseOrderCreated", "PurchaseDelivered", "PurchaseInspected", "PurchasePaid", "LoanInterestAccrued", "TaxPaid",
@@ -1051,6 +1052,26 @@ public static class Guard
                     }
                     break;
                 }
+            case "ContractMilestonePerformed":
+                {
+                    var ct = await conn.Rows("SELECT status FROM proj.contracts WHERE contract_id=@c", ("c", Ps("contractId")));
+                    if (ct.Count == 0) throw new GuardException("NoContract", "合同不存在");
+                    if (Pg.S(ct[0]["status"]) != "Signed") throw new GuardException("BadStatus", "仅生效（Signed）合同可登记履约里程碑");
+                    if (Ps("milestone") == "") throw new GuardException("BadParams", "里程碑名称必填");
+                    if (Ps("performedOn") == "") throw new GuardException("BadParams", "履约日期必填（YYYY-MM-DD）");
+                    if (Pd("amount") < 0) throw new GuardException("BadParams", "里程碑金额非负");
+                    break;
+                }
+            case "ContractArchived":
+                {
+                    var ct = await conn.Rows("SELECT status,expires_on FROM proj.contracts WHERE contract_id=@c", ("c", Ps("contractId")));
+                    if (ct.Count == 0) throw new GuardException("NoContract", "合同不存在");
+                    var st = Pg.S(ct[0]["status"]);
+                    if (st == "Archived") throw new GuardException("BadStatus", "合同已归档");
+                    var expired = ct[0]["expires_on"] is DateTime ed && DateOnly.FromDateTime(ed) < DateOnly.FromDateTime(DateTime.UtcNow);
+                    if (st == "Signed" && !expired) throw new GuardException("BadStatus", "生效且未到期合同不可归档（先解除/续签/补充替代）");
+                    break;
+                }
             case "ContractSigned": await ContractGuard(conn, d); break;
             case "EmployeeLeft":
                 if (p["selfConfirmed"]?.GetValue<bool>() != true)
@@ -1152,6 +1173,13 @@ public static class Guard
     {
         var p = d.Payload;
         var type = p["contractType"]?.GetValue<string>() ?? "";
+        // 2.1.0 续签：被续签合同须存在且生效
+        if (p["renewalOf"] is JsonValue ro)
+        {
+            var old = await conn.Rows("SELECT status FROM proj.contracts WHERE contract_id=@c", ("c", ro.GetValue<string>()));
+            if (old.Count == 0) throw new GuardException("NoContract", "被续签合同不存在");
+            if (Pg.S(old[0]["status"]) != "Signed") throw new GuardException("BadStatus", "仅生效合同可续签（已替代/解除的走补充或新签）");
+        }
         var clauses = p["clauses"] as JsonArray ?? new JsonArray();
         decimal Num(JsonNode? n) => ApplyCtx.JsonNum(n);
 

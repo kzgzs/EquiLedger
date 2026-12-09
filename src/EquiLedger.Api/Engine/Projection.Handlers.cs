@@ -315,6 +315,9 @@ public static partial class Projection
             ("so", (object?)c.P["supplementOf"]?.GetValue<string>() ?? DBNull.Value), ("e", c.Evt.EventId));
         if (c.P["supplementOf"] is JsonValue so)
             await c.Exec("UPDATE proj.contracts SET status='Superseded' WHERE contract_id=@c", ("c", so.GetValue<string>()));
+        // 2.1.0 续签：新合同入链同时把被续签合同标记 Renewed（原文本保留）
+        if (c.P["renewalOf"] is JsonValue rn)
+            await c.Exec("UPDATE proj.contracts SET status='Renewed' WHERE contract_id=@c", ("c", rn.GetValue<string>()));
         if (expires != null)
             await c.Todo("ContractExpiry", $"合同到期预警：{c.Ps("contractId")}（{expires}）", new JsonObject { ["contractId"] = c.Ps("contractId"), ["expiresOn"] = expires.ToString() }, idSuffix: c.Ps("contractId"));
         c.Impact($"合同签署入链：{c.Ps("contractId")}（{c.Ps("contractType")}，密级 {c.Ps("secrecy")}，文本哈希 {c.Ps("docHash")[..Math.Min(12, c.Ps("docHash").Length)]}…）");
@@ -331,6 +334,21 @@ public static partial class Projection
         await c.Exec("INSERT INTO proj.access_logs(user_id,target,action,at) VALUES(@u,@t,'ReadPrivate',@at)",
             ("u", c.Evt.ActorId), ("t", c.Ps("contractId")), ("at", c.Evt.OccurredAt.UtcDateTime));
         c.Impact($"私密合同访问留痕：{c.Evt.ActorId} 查阅 {c.Ps("contractId")}（目的：{c.P["purpose"]?.GetValue<string>() ?? "未注明"}）");
+    }
+
+    private static async Task ContractMilestonePerformed(ApplyCtx c)
+    {
+        await c.Exec("INSERT INTO proj.contract_milestones(contract_id,milestone,performed_on,amount,source_event_id) VALUES(@c,@m,@d,@a,@e)",
+            ("c", c.Ps("contractId")), ("m", c.Ps("milestone")),
+            ("d", DateOnly.Parse(c.Ps("performedOn")).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)),
+            ("a", c.Pd("amount")), ("e", c.Evt.EventId));
+        c.Impact($"合同履约里程碑入链：{c.Ps("contractId")}「{c.Ps("milestone")}」（{c.Ps("performedOn")}，金额 {c.Pd("amount")}）");
+    }
+
+    private static async Task ContractArchived(ApplyCtx c)
+    {
+        await c.Exec("UPDATE proj.contracts SET status='Archived' WHERE contract_id=@c", ("c", c.Ps("contractId")));
+        c.Impact($"合同归档：{c.Ps("contractId")}（原文本与履约记录永久保留，只读）");
     }
 
     private static async Task EvidenceUploaded(ApplyCtx c)

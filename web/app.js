@@ -47,7 +47,7 @@ const tag = (v, map) => `<span class="tag ${map[v] || 'dim'}">${esc(v)}</span>`;
 const EVENT_CN = {
   CompanyFounded: '公司设立', ResolutionRecorded: '决议入链（线下纪要）', ResolutionProposed: '发起议案', ResolutionVoted: '股东表决',
   CapitalPaidIn: '实缴到账', RevenueRecorded: '收入确认', ExpenseRecorded: '费用报销', RuleActivated: '规则生效',
-  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
+  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
   BonusGranted: '一次性奖金', EmployeeLeft: '员工离职结算', ShareSubscription: '增资认缴', ShareTransfer: '股权转让',
   ShareExit: '退股', ShareholderDeceased: '股东离世登记', DividendApproved: '分红方案批准', DividendPaid: '分红支付',
   SalesOrderConfirmed: '销售订单确认', CollectionReceived: '回款登记', BankFlowImported: '银行流水导入',
@@ -506,8 +506,11 @@ const RENDER = {
     const d = await api('/api/contracts');
     let h = '<h2>合同中心（凡关系必有合同 · 合同版本=规则版本）</h2>';
     if (d.missingLaborContract?.length) h += `<div class="msg err">红牌：${d.missingLaborContract.map(e => esc(e.name)).join('、')} 缺失有效劳动合同，已生成补签待办</div>`;
-    h += table([['contract_id', '编号'], ['contract_type', '类型'], ['category', '类别'], ['secrecy', '密级'], ['status', '状态'], ['expires_on', '到期'], ['parties', '当事人']], d.contracts,
-      { secrecy: v => tag(v, { Public: 'dim', Internal: 'dim', Restricted: 'warn', Private: 'err' }), status: v => tag(v, { Signed: 'ok', Superseded: 'dim', Terminated: 'warn' }), contract_id: (v, r) => r.secrecy === 'Private' ? `${esc(v)} <button class="ghost" onclick="accessPrivate('${esc(v)}')">授权查阅(留痕)</button>` : esc(v) });
+    h += table([['contract_id', '编号'], ['contract_type', '类型'], ['category', '类别'], ['secrecy', '密级'], ['status', '状态'], ['expires_on', '到期'], ['daysLeft', '剩余天数'], ['parties', '当事人']], d.contracts,
+      { secrecy: v => tag(v, { Public: 'dim', Internal: 'dim', Restricted: 'warn', Private: 'err' }), status: v => tag({ Signed: '生效', Superseded: '已替代', Terminated: '已解除', Renewed: '已续签', Archived: '已归档' }[v] || v, { 生效: 'ok', 已替代: 'dim', 已解除: 'warn', 已续签: 'dim', 已归档: 'dim' }), daysLeft: v => v == null ? '—' : (v < 0 ? tag('已过期', 'err') : (v <= 30 ? tag(v + ' 天', 'warn') : v + ' 天')), contract_id: (v, r) => r.secrecy === 'Private' ? `${esc(v)} <button class="ghost" onclick="accessPrivate('${esc(v)}')">授权查阅(留痕)</button>` : esc(v) });
+    const ml = (d.contracts || []).flatMap(c => (c.milestones || []).map(m => ({ contract: c.contract_id, milestone: m.milestone, performedOn: m.performedOn, amount: m.amount })));
+    h += `<h3>履约里程碑（${ml.length} 条）</h3>` + table([['contract', '合同'], ['milestone', '里程碑'], ['performedOn', '履约日期'], ['amount', '金额']], ml, { amount: money })
+      + `<p class="hint">生命周期：签署→履约（登记里程碑）→续签（新合同填 renewalOf=旧编号，旧合同自动标已续签）/补充（supplementOf）/解除→归档（仅已解除/已续签/已替代/已过期可归档）。剩余≤30天标黄、过期标红；到期预警在签署时自动生成待办。原文本与履约记录永久保留。</p>`;
     $('tabBody').innerHTML = h;
   },
   async module() {
@@ -1122,7 +1125,9 @@ const TEMPLATES = {
   RevenueRecorded: { amount: 1000000, customer: '客户X' },
   ExpenseRecorded: { amount: 3000, category: '办公', payee: '供应商A', payeeAccount: '6222000011112222' },
   RuleActivated: { ruleId: 'wage-e1', kind: 'Payroll.Standard', subject: 'e1', params: { monthly: 8000 } },
-  ContractSigned: { contractId: 'CT-001', category: '人事类', contractType: '劳动合同', parties: ['e1'], secrecy: 'Restricted', docHash: '填写上传依据的哈希', clauses: [] },
+  ContractSigned: { contractId: 'CT-001', category: '人事类', contractType: '劳动合同', parties: ['e1'], secrecy: 'Restricted', docHash: '填写上传依据的哈希', clauses: [], supplementOf: '', renewalOf: '' },
+  ContractMilestonePerformed: { contractId: 'CT-001', milestone: '交付验收合格', performedOn: '2026-12-09', amount: 0 },
+  ContractArchived: { contractId: 'CT-001' },
   EmployeeHired: { employeeId: 'e1', partyId: 'e1', name: '张三', position: '工程师', hireDate: '2026-11-01', contractId: 'CT-001', gender: '男', age: 28, department: '技术部', skills: 'Java/运维', salaryType: 'Fixed', baseSalary: 8000, siStatus: '办理中', bankAccount: '6222000011112222（银行代发收款账号）', bankName: '开户行（可选）', emergencyContact: '家属电话（可选）' },
   PayrollRun: { period: '2026-11' },
   PayrollPaid: { period: '2026-11', totalAmount: 6552 },
