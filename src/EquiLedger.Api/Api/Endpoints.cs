@@ -1082,9 +1082,25 @@ public static class Endpoints
             await using var conn = db.App();
             var actor = await conn.Scalar("SELECT username FROM proj.accounts WHERE role='Operator' AND enabled=TRUE AND frozen=FALSE ORDER BY username LIMIT 1") as string;
             if (actor is null) return Results.Json(new { error = "无可用操作员" }, statusCode: 503);
-            var outc = await EquiLedger.Engine.ScanGateway.Process(db, store, deviceId, ts, sign, barcode, actor);
+            var outc = await EquiLedger.Engine.ScanGateway.Process(db, store, deviceId, ts, sign, barcode, actor, offline: req.Headers["X-Device-Offline"].ToString() == "1");
             return Results.Json(new { result = outc.Result, logId = outc.LogId, eventIds = outc.EventIds, error = outc.Error },
                 statusCode: outc.Result == "Accepted" ? 200 : 403);
+        });
+        // 2.2.1 断网补传批量入口：桥接器本地队列恢复网络后逐包补传（offline 语义），逐包返回结果供设备销账
+        app.MapPost("/api/scan/batch", async (HttpRequest req, JsonObject body) =>
+        {
+            var deviceId = req.Headers["X-Device-Id"].ToString();
+            await using var conn = db.App();
+            var actor = await conn.Scalar("SELECT username FROM proj.accounts WHERE role='Operator' AND enabled=TRUE AND frozen=FALSE ORDER BY username LIMIT 1") as string;
+            if (actor is null) return Results.Json(new { error = "无可用操作员" }, statusCode: 503);
+            var res = new JsonArray();
+            foreach (var p in body["packets"] as JsonArray ?? new JsonArray())
+            {
+                var ts = p?["ts"]?.ToString() ?? ""; var sign = p?["sign"]?.ToString() ?? ""; var barcode = p?["barcode"]?.ToString() ?? "";
+                var o = await EquiLedger.Engine.ScanGateway.Process(db, store, deviceId, ts, sign, barcode, actor, offline: true);
+                res.Add(new JsonObject { ["barcode"] = barcode, ["result"] = o.Result, ["logId"] = o.LogId, ["eventIds"] = new JsonArray(o.EventIds.Select(x => (JsonNode)x).ToArray()), ["error"] = o.Error });
+            }
+            return Results.Json(new { results = res });
         });
         app.MapPost("/api/scan-reviews/resolve", async (HttpRequest req, JsonObject body) =>
         {
@@ -1889,6 +1905,30 @@ public static class Endpoints
             if (c is null || c.Role != "Operator") return Deny("仅操作员可自检");
             var (ok, message) = await EquiLedger.Engine.SignProvider.ProbeAsync();
             return Results.Json(new { ok, message, provider = EquiLedger.Engine.SignProvider.ConfiguredName });
+        });
+        // 2.2.1 OCR 票据识别：配置驱动第三方 OCR（EQUI_OCR_API_BASE/KEY/PATH）；识别文本供操作员核对后导入，不自动入账
+        app.MapPost("/api/ocr/recognize", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可发起 OCR");
+            var b = Environment.GetEnvironmentVariable("EQUI_OCR_API_BASE") ?? "";
+            if (b == "") return Results.Json(new { error = "未配置 OCR 服务（EQUI_OCR_API_BASE/KEY/PATH）" }, statusCode: 400);
+            var path = Environment.GetEnvironmentVariable("EQUI_OCR_PATH");
+            if (string.IsNullOrEmpty(path)) path = "/ocr";
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            using var msg = new HttpRequestMessage(HttpMethod.Post, b.TrimEnd('/') + path);
+            var key = Environment.GetEnvironmentVariable("EQUI_OCR_KEY") ?? "";
+            if (key != "") msg.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+            msg.Content = new StringContent(new JsonObject { ["image"] = body["image"]?.ToString() ?? "", ["name"] = body["name"]?.ToString() ?? "" }.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+            try
+            {
+                using var resp = await http.SendAsync(msg);
+                var txt = await resp.Content.ReadAsStringAsync();
+                if (!resp.IsSuccessStatusCode) return Results.Json(new { error = $"OCR 服务 {(int)resp.StatusCode}：{txt[..Math.Min(200, txt.Length)]}" }, statusCode: 502);
+                var j = JsonNode.Parse(txt) ?? new JsonObject();
+                return Results.Json(new { text = j["text"]?.ToString() ?? j["result"]?.ToString() ?? txt, raw = j });
+            }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
         });
         app.MapGet("/api/seals", async (HttpRequest req) =>
         {

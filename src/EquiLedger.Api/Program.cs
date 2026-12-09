@@ -299,16 +299,5 @@ public class PushService : BackgroundService
     }
 
     private async Task<bool> Send(string url, string text, CancellationToken ct)
-    {
-        try
-        {
-            var content = text + "\n—— " + EquiLedger.Core.HashChain.Attribution;
-            var card = url.Contains("open.feishu.cn")
-                ? new JsonObject { ["msg_type"] = "text", ["content"] = new JsonObject { ["text"] = content } }
-                : new JsonObject { ["msgtype"] = "text", ["text"] = new JsonObject { ["content"] = content } };
-            var resp = await _http.PostAsync(url, new StringContent(card.ToJsonString(), System.Text.Encoding.UTF8, "application/json"), ct);
-            return resp.IsSuccessStatusCode;
-        }
-        catch { return false; }
-    }
+        => await EquiLedger.Engine.NotifyPolicy.SendAsync(_http, url, text, ct);
 }

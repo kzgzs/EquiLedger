@@ -45,6 +45,23 @@ public class ScanTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task 断网补传_旧时间戳离线放行_重放仍查重()
+    {
+        await Base();
+        var (bc, sec) = await Packet("PK-OFF", "WarehouseIn", "REF-OFF", new JsonObject { ["materialId"] = "m1", ["warehouse"] = "w1", ["qty"] = 5, ["unitCost"] = 10 });
+        var oldTs = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 86400).ToString();
+        var sign = ScanGateway.Sign(sec, oldTs, bc);
+        var denied = await ScanGateway.Process(_f.Db, _f.Store, "D1", oldTs, sign, bc, "op");
+        Assert.Equal("BadTimestamp", denied.Result);
+        var ok = await ScanGateway.Process(_f.Db, _f.Store, "D1", oldTs, sign, bc, "op", offline: true);
+        Assert.Equal("Accepted", ok.Result);
+        var dup = await ScanGateway.Process(_f.Db, _f.Store, "D1", oldTs, sign, bc, "op", offline: true);
+        Assert.Equal("Duplicate", dup.Result);
+        Assert.Equal(1005m, await _f.ScalarD("SELECT qty FROM proj.stock_balances WHERE material_id='m1' AND warehouse='w1'"));
+        Assert.True((await _f.Verifier.Verify()).Ok);
+    }
+
+    [Fact]
     public async Task 生产扫码计件与查重隔离复核()
     {
         await Base();

@@ -172,4 +172,22 @@ public static class NotifyPolicy
         sb.Append("明细与凭证请授权登录 EquiLedger 查看。");
         return sb.ToString();
     }
+
+    /// <summary>2.2.1 三平台卡片形状（企业微信/钉钉=text.msgtype，飞书=msg_type）＋署名后缀。</summary>
+    public static JsonObject Card(string url, string content) => url.Contains("open.feishu.cn")
+        ? new JsonObject { ["msg_type"] = "text", ["content"] = new JsonObject { ["text"] = content } }
+        : new JsonObject { ["msgtype"] = "text", ["text"] = new JsonObject { ["content"] = content } };
+
+    /// <summary>2.2.1 真实 HTTP 推送（可回环实测）：成功=true；网络/非2xx=false 由调用方记 Failed。</summary>
+    public static async Task<bool> SendAsync(HttpClient http, string url, string text, CancellationToken ct = default)
+    {
+        try
+        {
+            var content = text + "\n—— " + EquiLedger.Core.HashChain.Attribution;
+            var card = Card(url, content);
+            var resp = await http.PostAsync(url, new StringContent(card.ToJsonString(), System.Text.Encoding.UTF8, "application/json"), ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
 }

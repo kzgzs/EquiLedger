@@ -1290,6 +1290,17 @@ function evCsvSplit(line) {
   }
   out.push(cur); return out.map(s => s.trim());
 }
+async function evOcr() {
+  const f = $('ocrFile') && $('ocrFile').files[0];
+  if (!f) { alert('请先选择票据/回单图片'); return; }
+  const b64 = await new Promise(r => { const rd = new FileReader(); rd.onload = () => r(String(rd.result).split(',')[1]); rd.readAsDataURL(f); });
+  try {
+    const j = await api('/api/ocr/recognize', 'POST', { image: b64, name: f.name });
+    $('modalTitle').textContent = 'OCR 识别结果（核对后再导入）';
+    $('modalBody').innerHTML = `<p class="hint">识别文本仅供参考：核对并整理成 CSV 表头格式后再用「导入银行流水 CSV」；OCR 不自动入账。</p><textarea id="ocrText" style="width:100%;height:220px">${esc(j.text || '')}</textarea><div class="row"><button onclick="navigator.clipboard.writeText($('ocrText').value);this.textContent='已复制'">复制文本</button><button class="ghost" onclick="closeModal()">关闭</button></div>`;
+    $('modal').style.display = 'flex';
+  } catch (e) { alert(e.message); }
+}
 function evImportFlows() {
   const f = $('bankCsv'); if (!f || !f.files[0]) return alert('请先选择 CSV 文件');
   const rd = new FileReader();
@@ -1325,7 +1336,7 @@ function evObj(o, prefix) {
     if (Array.isArray(v)) {
       if (v.length && typeof v[0] === 'object') {
         const cols = Object.entries(v[0]).map(([kk, vv]) => [kk, typeof vv === 'number' ? 'num' : typeof vv === 'boolean' ? 'bool' : 'str']);
-        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows">${v.map(r => evArrRow(p, r, cols)).join('')}</div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button>` + (p === 'flows' ? `<div class="row"><input type="file" id="bankCsv" accept=".csv,text/csv"><button class="ghost" onclick="evImportFlows()">导入银行流水 CSV</button><span class="hint">表头：流水号,收/支,对方,金额,日期[,关联事件]；收/支填 In/Out 或 收/支</span></div>` : '') + `</div>`;
+        h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows">${v.map(r => evArrRow(p, r, cols)).join('')}</div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button>` + (p === 'flows' ? `<div class="row"><input type="file" id="bankCsv" accept=".csv,text/csv"><button class="ghost" onclick="evImportFlows()">导入银行流水 CSV</button><span class="hint">表头：流水号,收/支,对方,金额,日期[,关联事件]；收/支填 In/Out 或 收/支</span></div><div class="row"><input type="file" id="ocrFile" accept="image/*"><button class="ghost" onclick="evOcr()">OCR 识别票据</button><span class="hint">纸面回单/票据拍照识别为文本，核对整理后再导入；OCR 不自动入账（须配置 OCR 服务）</span></div>` : '') + `</div>`;
       } else if (ARR_COLS[k] && !v.length) {
         h += `<div class="card" data-arr="${p}"><h4>${label}（明细行，可增删）</h4><div class="arrrows"></div><button class="ghost" onclick="evAddRow('${p}')">＋加一行</button></div>`;
       } else {

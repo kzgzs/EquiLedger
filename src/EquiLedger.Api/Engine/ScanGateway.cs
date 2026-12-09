@@ -53,13 +53,18 @@ public static class ScanGateway
         return id;
     }
 
-    public static async Task<Outcome> Process(Db db, EventStore store, string deviceId, string ts, string sign, string barcode, string actor)
+    public static async Task<Outcome> Process(Db db, EventStore store, string deviceId, string ts, string sign, string barcode, string actor, bool offline = false)
     {
         await using var conn = db.App();
         var dv = (await conn.Rows("SELECT d.enabled, s.secret FROM proj.devices d LEFT JOIN proj.device_secrets s ON s.device_id=d.device_id WHERE d.device_id=@d", ("d", deviceId))).FirstOrDefault();
         if (dv is null || !(bool)dv["enabled"]! || dv["secret"] is null or DBNull)
             return new Outcome("DeviceDenied", await Log(db, deviceId, barcode, "DeviceDenied", "设备未注册或停用", new()), new(), "设备未注册或停用");
-        if (!long.TryParse(ts, out var tss) || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - tss) > 300)
+        // 2.2.1 断网补传：离线包沿用采集时旧时间戳签名（HMAC 绑定 ts+条码，无法伪造新 ts）；
+        // 超窗仅在 offline 标志下放行，已消费包仍查重拒绝，隔离包仍待复核。
+        if (!long.TryParse(ts, out var tss))
+            return new Outcome("BadTimestamp", await Log(db, deviceId, barcode, "BadTimestamp", "时间戳无效", new()), new(), "时间戳无效");
+        var stale = Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - tss) > 300;
+        if (stale && !offline)
             return new Outcome("BadTimestamp", await Log(db, deviceId, barcode, "BadTimestamp", "时间戳超窗", new()), new(), "时间戳超窗（±300s）");
         if (Sign(Pg.S(dv["secret"]), ts, barcode) != sign)
             return new Outcome("BadSign", await Log(db, deviceId, barcode, "BadSign", "HMAC 校验失败", new()), new(), "设备签名校验失败");
@@ -111,7 +116,7 @@ public static class ScanGateway
             var e = await store.Append(new EventStore.Draft(type, actor, null, evidence, pl));
             evs.Add(e.EventId.ToString());
         }
-        return new Outcome("Accepted", await Log(db, deviceId, barcode, "Accepted", "自动入账", evs), evs);
+        return new Outcome("Accepted", await Log(db, deviceId, barcode, "Accepted", stale ? "自动入账（断网补传）" : "自动入账", evs), evs);
     }
 
     /// <summary>人工复核放行：Approved 后按业务包快照补录业务事件（隔离期间不入账）。</summary>
