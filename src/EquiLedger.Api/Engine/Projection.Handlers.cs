@@ -351,6 +351,19 @@ public static partial class Projection
         c.Impact($"合同归档：{c.Ps("contractId")}（原文本与履约记录永久保留，只读）");
     }
 
+    private static async Task DonationMade(ApplyCtx c)
+    {
+        var channel = c.Ps("channel"); var receipt = c.Ps("receiptNo");
+        await c.Exec("INSERT INTO proj.donations(donation_id,recipient,channel,amount,donated_on,receipt_no,purpose,source_event_id) VALUES(@i,@r,@ch,@a,@d,@rn,@pu,@e)",
+            ("i", c.Ps("donationId")), ("r", c.Ps("recipient")), ("ch", channel), ("a", c.Pd("amount")),
+            ("d", DateOnly.Parse(c.Ps("donatedOn")).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)),
+            ("rn", receipt), ("pu", c.Ps("purpose")), ("e", c.Evt.EventId));
+        await c.Ledger(c.Period, "DonationExpense", c.Pd("amount"), 0, $"对外捐赠 {c.Ps("donationId")}：{c.Ps("recipient")}");
+        await c.Ledger(c.Period, "Bank", 0, c.Pd("amount"), $"对外捐赠 {c.Ps("donationId")} 支付");
+        var ded = DonationPolicy.IsDeductible(channel, receipt);
+        c.Impact($"对外捐赠 {c.Pd("amount")}（{c.Ps("recipient")}，{(channel == "Direct" ? "直接捐赠" : channel == "Government" ? "经由政府机关" : "经由公益性社会组织")}）；{(ded ? "取得合规票据，企业所得税前按年度利润总额12%限额扣除、超额结转三年" : "不符合税前扣除条件（直接捐赠或无合规票据），汇算清缴全额调增")}");
+    }
+
     private static async Task EvidenceUploaded(ApplyCtx c)
     {
         await c.Exec("INSERT INTO proj.evidence_files(file_hash,file_name,stored_path,uploaded_by,uploaded_at) VALUES(@h,@n,@p,@u,@t) ON CONFLICT DO NOTHING",

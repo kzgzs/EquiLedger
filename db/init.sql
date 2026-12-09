@@ -389,7 +389,8 @@ INSERT INTO proj.chart_of_accounts(account_key,code,name,category,normal_balance
  ('PayrollExpense','5602-WAGE','管理费用-工资','pl_expense','debit','员工'),
  ('SICompanyExpense','5602-SI','管理费用-社保','pl_expense','debit','员工'),
  ('FinanceExpense','5603','财务费用','pl_expense','debit',''),
- ('ExitGainLoss','5711','营业外支出-退股差额','pl_expense','debit','股东')
+ ('ExitGainLoss','5711','营业外支出-退股差额','pl_expense','debit','股东'),
+ ('DonationExpense','5711-DON','营业外支出-公益捐赠','pl_expense','debit','受赠方')
 ON CONFLICT (account_key) DO NOTHING;
 GRANT SELECT ON proj.chart_of_accounts TO equi_app;
 
@@ -634,6 +635,14 @@ CREATE TABLE IF NOT EXISTS proj.biz_records (
 );
 CREATE INDEX IF NOT EXISTS idx_biz_kind ON proj.biz_records(kind, at DESC);
 GRANT SELECT, INSERT, UPDATE ON proj.biz_records TO equi_app;
+CREATE TABLE IF NOT EXISTS proj.donations (
+    donation_id TEXT PRIMARY KEY,
+    recipient TEXT NOT NULL, channel TEXT NOT NULL,   -- PublicWelfareOrg/Government/Direct
+    amount NUMERIC(18,2) NOT NULL, donated_on DATE NOT NULL,
+    receipt_no TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '',
+    source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE ON proj.donations TO equi_app;
 
 -- 身份权限与安全基础：操作密码/账号状态/三会表决主体/质询/一次性邀请链接（幂等迁移）
 ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS op_hash TEXT;

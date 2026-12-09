@@ -742,7 +742,7 @@ public static class Endpoints
             {
                 decimal val = 0;
                 var ins = await conn.Rows("SELECT accepted FROM proj.purchase_inspections WHERE po_no=@p", ("p", Pg.S(po["po_no"])));
-                var src = ins.Count > 0 ? ins.Select(i => Pg.J(i["accepted"])).ToList() : new List<JsonNode?> { Pg.J(po["items"]) };
+                var src = ins.Count > 0 ? ins.Select(i => Pg.J(i["accepted"])).ToList() : new List<JsonNode> { Pg.J(po["items"]) };
                 foreach (var arr in src)
                     foreach (var it in arr as JsonArray ?? new JsonArray())
                     {
@@ -870,18 +870,57 @@ public static class Endpoints
             var output = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(l.credit),0) FROM proj.ledger l JOIN events.event_log e ON e.event_id=l.source_event_id WHERE l.account='TaxPayable' AND l.period=@p AND e.event_type IN ('RevenueRecorded','SalesOrderConfirmed')", ("p", period)));
             var input = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(l.debit),0) FROM proj.ledger l JOIN events.event_log e ON e.event_id=l.source_event_id WHERE l.account='TaxPayable' AND l.period=@p AND e.event_type='PurchaseInspected'", ("p", period)));
             var vat = Math.Max(0, output - input);
-            var profit = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(CASE WHEN ch.category='pl_revenue' THEN l.credit-l.debit WHEN ch.category='pl_expense' AND l.account<>'IncomeTaxExpense' THEN l.debit-l.credit ELSE 0 END),0) FROM proj.ledger l JOIN proj.chart_of_accounts ch ON ch.account_key=l.account WHERE l.period=@p", ("p", period)));
             var iit = 0m;
             foreach (var r in await conn.Rows("SELECT totals FROM proj.payroll_runs WHERE period=@p", ("p", period)))
                 iit += decimal.TryParse(Pg.J(r["totals"])["iit"]?.ToString(), out var v) ? v : 0;
+            // 2.1.1 公益性捐赠税前扣除：年度利润总额12%限额＋超额结转三年（先当年后结转）
+            var year = int.Parse(period[..4]);
+            var elig = new Dictionary<int, decimal>();
+            foreach (var d in await conn.Rows("SELECT amount,channel,receipt_no,donated_on FROM proj.donations"))
+            {
+                if (!Engine.DonationPolicy.IsDeductible(Pg.S(d["channel"]), Pg.S(d["receipt_no"]))) continue;
+                var dy = DateOnly.FromDateTime((DateTime)d["donated_on"]!).Year;
+                elig[dy] = (elig.TryGetValue(dy, out var ev0) ? ev0 : 0) + Pg.D(d["amount"]);
+            }
+            var profits = new Dictionary<int, decimal>();
+            decimal YearProfit(int y) => profits[y];
+            for (var y = year - 3; y <= year; y++)
+            {
+                var to = y == year ? period : $"{y}-12";
+                profits[y] = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(CASE WHEN ch.category='pl_revenue' THEN l.credit-l.debit WHEN ch.category='pl_expense' AND l.account<>'IncomeTaxExpense' THEN l.debit-l.credit ELSE 0 END),0) FROM proj.ledger l JOIN proj.chart_of_accounts ch ON ch.account_key=l.account WHERE l.period>=@f AND l.period<=@t", ("f", $"{y}-01"), ("t", to)));
+            }
+            var dd = Engine.DonationPolicy.Compute(elig, YearProfit, year);
             return Results.Json(new
             {
                 period,
                 vat = new { output, input, payable = vat },
                 surcharge = new { @base = vat, rate = 0.12m, payable = Math.Round(vat * 0.12m, 2) },
-                cit = new { profit, rate = 0.25m, payable = Math.Round(Math.Max(0, profit) * 0.25m, 2), note = "小微企业优惠税率按现行政策另行适用，本表为标准税率草稿" },
+                cit = new
+                {
+                    profit = dd.YtdProfit, rate = 0.25m,
+                    donationDeduction = dd.Deducted,
+                    payable = Math.Round(Math.Max(0, dd.YtdProfit - dd.Deducted) * 0.25m, 2),
+                    note = "年度累计利润总额−公益性捐赠扣除（12%限额、超额结转三年）后按标准税率草稿；小微企业优惠税率按现行政策另行适用",
+                    donation = new
+                    {
+                        cap = dd.Cap, eligibleThisYear = dd.EligibleThisYear, deducted = dd.Deducted,
+                        carryforward = dd.Carryforward,
+                        pool = dd.Pool.Select(e => new { year = e.Year, amount = e.Amount }).ToArray()
+                    }
+                },
                 iit = new { payable = iit }
             });
+        });
+        app.MapGet("/api/donations", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var rows = await conn.Rows("SELECT donation_id,recipient,channel,amount,donated_on,receipt_no,purpose FROM proj.donations ORDER BY donated_on");
+            return Results.Json(rows.Select(r => new Dictionary<string, object?>(r)
+            {
+                ["deductible"] = Engine.DonationPolicy.IsDeductible(Pg.S(r["channel"]), Pg.S(r["receipt_no"]))
+            }).ToList());
         });
 
         // ---------- 群通知治理 ----------

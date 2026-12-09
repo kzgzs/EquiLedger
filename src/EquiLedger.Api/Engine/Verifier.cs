@@ -26,7 +26,7 @@ public class Verifier
         "fixed_assets", "depreciation_runs", "materials", "warehouses", "stock_balances", "stock_moves", "equipment", "production_orders",
         "purchase_requests", "purchase_orders", "purchase_deliveries", "purchase_inspections", "purchase_payments", "loans", "loan_interest", "tax_returns", "notify_groups", "notify_bindings",
         "reports",
-        "contracts", "contract_milestones", "module_states", "todos", "bank_flows", "whitelist_accounts", "investors",
+        "contracts", "contract_milestones", "donations", "module_states", "todos", "bank_flows", "whitelist_accounts", "investors",
         "evidence_files", "routine_usage", "impact_lists", "sales_orders", "commissions", "bonuses", "access_logs", "legal_library", "external_investments",
         "ip_rights", "ip_events_log", "intangible_assets", "amort_runs", "esop_plans", "esop_virtual_dividends",
         "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans",

@@ -33,7 +33,7 @@ public static class Guard
     };
     private static readonly HashSet<string> RoutineOrResolution = new()
     {
-        "ExpenseRecorded", "ContractSigned", "EmployeeHired", "SalesOrderConfirmed"
+        "ExpenseRecorded", "ContractSigned", "EmployeeHired", "SalesOrderConfirmed", "DonationMade"
     };
     /// <summary>重要操作清单：需操作密码二次认证（股权/分红执行/规则/更正/权限/大额资金/关键处置）。</summary>
     public static readonly HashSet<string> CriticalOps = new()
@@ -72,7 +72,7 @@ public static class Guard
     };
     private static readonly Dictionary<string, string> RoutineCategory = new()
     {
-        ["ExpenseRecorded"] = "Expense", ["ContractSigned"] = "Contract", ["EmployeeHired"] = "Hire", ["SalesOrderConfirmed"] = "Sales"
+        ["ExpenseRecorded"] = "Expense", ["ContractSigned"] = "Contract", ["EmployeeHired"] = "Hire", ["SalesOrderConfirmed"] = "Sales", ["DonationMade"] = "Donation"
     };
     private static readonly Dictionary<string, string[]> AllowedResolutionKinds = new()
     {
@@ -584,6 +584,12 @@ public static class Guard
                     var sb2 = await conn.Rows("SELECT qty FROM proj.stock_balances WHERE material_id=@m AND warehouse=@w", ("m", Ps("materialId")), ("w", Ps("warehouse")));
                     if (sb2.Count == 0 || Pg.D(sb2[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "销售出库库存不足（物料/仓库/数量填写有误，或留空不结转成本）");
                 }
+                break;
+            case "DonationMade":
+                if (Pd("amount") <= 0) throw new GuardException("BadParams", "捐赠金额须为正");
+                if (Ps("recipient") == "") throw new GuardException("BadParams", "受赠方必填");
+                if (Ps("channel") is not ("PublicWelfareOrg" or "Government" or "Direct")) throw new GuardException("BadParams", "捐赠渠道须为：公益性社会组织/政府机关/直接捐赠");
+                if (Ps("donatedOn") == "") throw new GuardException("BadParams", "捐赠日期必填（YYYY-MM-DD）");
                 break;
             case "CollectionReceived":
                 // 2.0.1 销售到收款闭环：回款不得超订单金额（多收/预收须另立订单或决议载明）

@@ -47,7 +47,7 @@ const tag = (v, map) => `<span class="tag ${map[v] || 'dim'}">${esc(v)}</span>`;
 const EVENT_CN = {
   CompanyFounded: '公司设立', ResolutionRecorded: '决议入链（线下纪要）', ResolutionProposed: '发起议案', ResolutionVoted: '股东表决',
   CapitalPaidIn: '实缴到账', RevenueRecorded: '收入确认', ExpenseRecorded: '费用报销', RuleActivated: '规则生效',
-  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
+  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', DonationMade: '对外捐赠', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
   BonusGranted: '一次性奖金', EmployeeLeft: '员工离职结算', ShareSubscription: '增资认缴', ShareTransfer: '股权转让',
   ShareExit: '退股', ShareholderDeceased: '股东离世登记', DividendApproved: '分红方案批准', DividendPaid: '分红支付',
   SalesOrderConfirmed: '销售订单确认', CollectionReceived: '回款登记', BankFlowImported: '银行流水导入',
@@ -92,7 +92,7 @@ const RESKIND_CN = {
   ModuleSwitch: '模块开关', ModuleAuth: '模块授权', Financing: '融资', ComplianceCheck: '合规检查', Listing: '上市筹备',
   ExternalInvest: '对外投资', DeptSetup: '部门设立', OperatorHandover: '操作员移交', Correction: '更正',
   PeriodClose: '期间结账', EmployeeLeave: '员工离职', CompanyChange: '公司信息变更', ShareholderDeath: '股东离世',
-  Guarantee: '担保', General: '一般议案', AccountManage: '账号管理'
+  Guarantee: '担保', General: '一般议案', AccountManage: '账号管理', Donation: '对外捐赠'
 };
 const TODO_CN = {
   TaxFiling: '税务申报', BusinessRegistry: '工商变更', SocialInsurance: '参保登记', AnnualAudit: '年度审计（一人公司）',
@@ -329,10 +329,10 @@ const RENDER = {
   },
   async fin() {
     const p = ($('finPeriod') && $('finPeriod').value) || new Date().toISOString().slice(0, 7);
-    const [vo, rp, tb, ap, tx, tr] = await Promise.all([
+    const [vo, rp, tb, ap, tx, tr, dn] = await Promise.all([
       api('/api/vouchers?period=' + encodeURIComponent(p)), api('/api/reports?period=' + encodeURIComponent(p)),
       api('/api/trial-balance?period=' + encodeURIComponent(p)), api('/api/arap'),
-      api('/api/tax-return?period=' + encodeURIComponent(p)), api('/api/tax-returns')]);
+      api('/api/tax-return?period=' + encodeURIComponent(p)), api('/api/tax-returns'), api('/api/donations')]);
     const bs = rp.balanceSheet, inc = rp.income, cf = rp.cashFlow;
     const balTable = (arr) => table([['code', '科目码'], ['name', '科目'], ['balance', '余额']], arr, { balance: money });
     let h = `<h2>财务会计（科目·凭证·报表·往来）</h2>
@@ -366,8 +366,10 @@ const RENDER = {
     <p class="hint">客户/供应商汇总与上面账龄、应付同源：应收=订单确认−回款核销；应付=验收合格含税−已付。回款超订单金额、付款超未付应付都会被系统拒绝；多收/预付须另立订单或决议载明。</p>`;
     h += `<h3>纳税申报草稿（${esc(p)}，账本自动归集）</h3>` + table([['kind', '税种'], ['payable', '应纳税额']],
       [{ kind: '增值税', payable: tx.vat.payable }, { kind: '附加税费', payable: tx.surcharge.payable }, { kind: '企业所得税（标准税率草稿）', payable: tx.cit.payable }, { kind: '个税代扣', payable: tx.iit.payable }], { payable: money })
-      + `<p class="hint">增值税销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}；附加=应纳增值税×12%；所得税=利润 ${money(tx.cit.profit)}×25%（小微优惠另行适用）；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`
-      + `<h3>已申报/已缴纳</h3>` + table([['period', '期间'], ['kind', '税种'], ['amount', '金额'], ['status', '状态']], tr, { amount: money });
+      + `<p class="hint">增值税销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}；附加=应纳增值税×12%；所得税=（年度累计利润 ${money(tx.cit.profit)}−公益捐赠扣除 ${money(tx.cit.donationDeduction)}）×25%（小微优惠另行适用）；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`
+      + `<h3>已申报/已缴纳</h3>` + table([['period', '期间'], ['kind', '税种'], ['amount', '金额'], ['status', '状态']], tr, { amount: money })
+      + `<h3>对外捐赠台账（${dn.length} 笔）</h3>` + table([['donation_id', '编号'], ['recipient', '受赠方'], ['channel', '渠道'], ['amount', '金额'], ['donated_on', '日期'], ['receipt_no', '票据号'], ['deductible', '税前扣除']], dn, { amount: money, donated_on: v => (v || '').slice(0, 10), channel: v => ({ PublicWelfareOrg: '公益性社会组织', Government: '政府机关', Direct: '直接捐赠' }[v] || v), deductible: v => v ? tag('可扣除', 'ok') : tag('不可扣除', 'warn') })
+      + `<p class="hint">捐赠抵的是<b>企业所得税</b>：经由公益性社会组织或县级以上政府机关的公益性捐赠、取得合规票据的，在年度利润总额 12% 以内扣除，超额结转以后三年（先扣当年、再扣结转）；直接捐赠或无合规票据不得扣除。本年限额 ${money(tx.cit.donation?.cap)}、符合口径捐赠 ${money(tx.cit.donation?.eligibleThisYear)}、本年扣除 ${money(tx.cit.donation?.deducted)}、结转余额 ${money(tx.cit.donation?.carryforward)}。流程：先录「对外捐赠 Donation」决议 → 操作员提交「对外捐赠」事件（附票据依据）→ 账入营业外支出、所得税草稿自动调减。</p>`;
     $('tabBody').innerHTML = h;
   },
   async erp() {
@@ -1128,6 +1130,7 @@ const TEMPLATES = {
   ContractSigned: { contractId: 'CT-001', category: '人事类', contractType: '劳动合同', parties: ['e1'], secrecy: 'Restricted', docHash: '填写上传依据的哈希', clauses: [], supplementOf: '', renewalOf: '' },
   ContractMilestonePerformed: { contractId: 'CT-001', milestone: '交付验收合格', performedOn: '2026-12-09', amount: 0 },
   ContractArchived: { contractId: 'CT-001' },
+  DonationMade: { donationId: 'DN-001', recipient: '××慈善基金会', channel: 'PublicWelfareOrg', amount: 10000, donatedOn: '2026-12-09', receiptNo: '填写公益事业捐赠票据号', purpose: '救灾/助学等公益用途' },
   EmployeeHired: { employeeId: 'e1', partyId: 'e1', name: '张三', position: '工程师', hireDate: '2026-11-01', contractId: 'CT-001', gender: '男', age: 28, department: '技术部', skills: 'Java/运维', salaryType: 'Fixed', baseSalary: 8000, siStatus: '办理中', bankAccount: '6222000011112222（银行代发收款账号）', bankName: '开户行（可选）', emergencyContact: '家属电话（可选）' },
   PayrollRun: { period: '2026-11' },
   PayrollPaid: { period: '2026-11', totalAmount: 6552 },
