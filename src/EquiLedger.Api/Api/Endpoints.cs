@@ -890,17 +890,23 @@ public static class Endpoints
                 profits[y] = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(CASE WHEN ch.category='pl_revenue' THEN l.credit-l.debit WHEN ch.category='pl_expense' AND l.account<>'IncomeTaxExpense' THEN l.debit-l.credit ELSE 0 END),0) FROM proj.ledger l JOIN proj.chart_of_accounts ch ON ch.account_key=l.account WHERE l.period>=@f AND l.period<=@t", ("f", $"{y}-01"), ("t", to)));
             }
             var dd = Engine.DonationPolicy.Compute(elig, YearProfit, year);
+            // 2.1.2 税务政策版本管道：生效版本税率引用（未配置用标准默认）
+            var citPol = await conn.Rows("SELECT params,version FROM proj.tax_policies WHERE kind='CIT' AND status='Active' ORDER BY version DESC LIMIT 1");
+            var surPol = await conn.Rows("SELECT params,version FROM proj.tax_policies WHERE kind='Surcharge' AND status='Active' ORDER BY version DESC LIMIT 1");
+            decimal Rate(List<Dictionary<string, object?>> r, decimal def) => r.Count > 0 && Pg.J(r[0]["params"])["rate"] is JsonValue jv3 && jv3.TryGetValue(out decimal x3) ? x3 : def;
+            var citRate = Rate(citPol, 0.25m); var surRate = Rate(surPol, 0.12m);
+            var polRef = $"税率依据：CIT {(citPol.Count > 0 ? "政策v" + citPol[0]["version"] : "标准默认25%")}、附加 {(surPol.Count > 0 ? "政策v" + surPol[0]["version"] : "默认12%")}";
             return Results.Json(new
             {
                 period,
                 vat = new { output, input, payable = vat },
-                surcharge = new { @base = vat, rate = 0.12m, payable = Math.Round(vat * 0.12m, 2) },
+                surcharge = new { @base = vat, rate = surRate, payable = Math.Round(vat * surRate, 2) },
                 cit = new
                 {
-                    profit = dd.YtdProfit, rate = 0.25m,
+                    profit = dd.YtdProfit, rate = citRate,
                     donationDeduction = dd.Deducted,
-                    payable = Math.Round(Math.Max(0, dd.YtdProfit - dd.Deducted) * 0.25m, 2),
-                    note = "年度累计利润总额−公益性捐赠扣除（12%限额、超额结转三年）后按标准税率草稿；小微企业优惠税率按现行政策另行适用",
+                    payable = Math.Round(Math.Max(0, dd.YtdProfit - dd.Deducted) * citRate, 2),
+                    note = "年度累计利润总额−公益性捐赠扣除（12%限额、超额结转三年）后按政策税率草稿；" + polRef,
                     donation = new
                     {
                         cap = dd.Cap, eligibleThisYear = dd.EligibleThisYear, deducted = dd.Deducted,
@@ -921,6 +927,32 @@ public static class Endpoints
             {
                 ["deductible"] = Engine.DonationPolicy.IsDeductible(Pg.S(r["channel"]), Pg.S(r["receipt_no"]))
             }).ToList());
+        });
+        app.MapGet("/api/tax-policies", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT policy_id,kind,title,source_url,params,status,version,effective_from,fetched_at FROM proj.tax_policies ORDER BY kind,version DESC")));
+        });
+        app.MapGet("/api/analytics", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var series = (await conn.Rows("SELECT l.period, COALESCE(SUM(CASE WHEN ch.category='pl_revenue' THEN l.credit-l.debit ELSE 0 END),0) AS rev, COALESCE(SUM(CASE WHEN ch.category='pl_expense' AND l.account<>'IncomeTaxExpense' THEN l.debit-l.credit ELSE 0 END),0) AS exp FROM proj.ledger l JOIN proj.chart_of_accounts ch ON ch.account_key=l.account GROUP BY l.period ORDER BY l.period DESC LIMIT 12")).OrderBy(r => Pg.S(r["period"])).Select(r => new Dictionary<string, object?>(r) { ["net"] = Pg.D(r["rev"]) - Pg.D(r["exp"]) }).ToList();
+            var alerts = new JsonArray();
+            var loss = 0;
+            foreach (var s in series.AsEnumerable().Reverse()) { if (Pg.D(s["net"]) < 0) loss++; else break; }
+            if (loss >= 3) alerts.Add(new JsonObject { ["kind"] = "连续亏损", ["level"] = "warn", ["msg"] = $"最近 {loss} 个期间连续亏损，建议核查成本与定价（追溯：利润表/凭证）" });
+            var arOld = Convert.ToDecimal(await conn.Scalar("SELECT COALESCE(SUM(amount-collected),0) FROM proj.sales_orders WHERE amount>collected AND confirmed_at < NOW() - INTERVAL '180 days'"));
+            if (arOld > 0) alerts.Add(new JsonObject { ["kind"] = "应收超180天", ["level"] = "warn", ["msg"] = $"超180天未收应收合计 {arOld}，催收或坏账评估（追溯：应收账龄）" });
+            var below = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.stock_balances sb JOIN proj.materials m ON m.material_id=sb.material_id WHERE m.safety_stock>0 AND sb.qty<m.safety_stock"));
+            if (below > 0) alerts.Add(new JsonObject { ["kind"] = "低于安全库存", ["level"] = "warn", ["msg"] = $"{below} 项物料低于安全库存，补料或调整安全线（追溯：库存余额/MRP）" });
+            var expiring = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.contracts WHERE status='Signed' AND expires_on IS NOT NULL AND expires_on <= CURRENT_DATE + 30"));
+            if (expiring > 0) alerts.Add(new JsonObject { ["kind"] = "合同30天内到期", ["level"] = "warn", ["msg"] = $"{expiring} 份生效合同30天内到期，续签或解除归档（追溯：合同中心）" });
+            if (alerts.Count == 0) alerts.Add(new JsonObject { ["kind"] = "无", ["level"] = "ok", ["msg"] = "当前无经营预警" });
+            return Results.Json(new { series = JRows(series), alerts });
         });
 
         // ---------- 群通知治理 ----------
@@ -1826,6 +1858,37 @@ public static class Endpoints
             var c = await Auth(req, db);
             if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
             return Results.Json(EquiLedger.Engine.SignProvider.Status());
+        });
+        // 2.1.3 配置化正式接入：真实调用服务商 REST（签署流/存证/实名/连接自检）；结果由前端写入 certRef 入链，重放不重复外呼
+        app.MapPost("/api/esign/sign", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可发起服务商签署");
+            var p = EquiLedger.Engine.SignProvider.Resolve();
+            if (p is null) return Results.Json(new { error = "未配置第三方签章服务环境变量" }, statusCode: 400);
+            try
+            {
+                var flow = await p.SignAsync(body["docRef"]?.GetValue<string>() ?? "", body["docHash"]?.GetValue<string>() ?? "", body["signer"]?.GetValue<string>() ?? c.UserId, body["options"] as JsonObject ?? new JsonObject());
+                var ev = await p.EvidenceAsync(flow);
+                return Results.Json(new { provider = p.Name, flowId = flow, evidence = ev });
+            }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
+        });
+        app.MapPost("/api/esign/realname", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可发起服务商实名");
+            var p = EquiLedger.Engine.SignProvider.Resolve();
+            if (p is null) return Results.Json(new { error = "未配置第三方签章服务环境变量" }, statusCode: 400);
+            try { return Results.Json(new { provider = p.Name, subjectId = await p.RealNameAsync(body["subject"]?.GetValue<string>() ?? "", body["materials"] as JsonObject ?? new JsonObject()) }); }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
+        });
+        app.MapGet("/api/esign/test", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可自检");
+            var (ok, message) = await EquiLedger.Engine.SignProvider.ProbeAsync();
+            return Results.Json(new { ok, message, provider = EquiLedger.Engine.SignProvider.ConfiguredName });
         });
         app.MapGet("/api/seals", async (HttpRequest req) =>
         {

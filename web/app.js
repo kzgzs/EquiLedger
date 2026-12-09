@@ -47,7 +47,7 @@ const tag = (v, map) => `<span class="tag ${map[v] || 'dim'}">${esc(v)}</span>`;
 const EVENT_CN = {
   CompanyFounded: '公司设立', ResolutionRecorded: '决议入链（线下纪要）', ResolutionProposed: '发起议案', ResolutionVoted: '股东表决',
   CapitalPaidIn: '实缴到账', RevenueRecorded: '收入确认', ExpenseRecorded: '费用报销', RuleActivated: '规则生效',
-  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', DonationMade: '对外捐赠', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
+  ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', DonationMade: '对外捐赠', TaxPolicyFetched: '税务政策抓取', TaxPolicyActivated: '税务政策生效', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
   BonusGranted: '一次性奖金', EmployeeLeft: '员工离职结算', ShareSubscription: '增资认缴', ShareTransfer: '股权转让',
   ShareExit: '退股', ShareholderDeceased: '股东离世登记', DividendApproved: '分红方案批准', DividendPaid: '分红支付',
   SalesOrderConfirmed: '销售订单确认', CollectionReceived: '回款登记', BankFlowImported: '银行流水导入',
@@ -92,7 +92,7 @@ const RESKIND_CN = {
   ModuleSwitch: '模块开关', ModuleAuth: '模块授权', Financing: '融资', ComplianceCheck: '合规检查', Listing: '上市筹备',
   ExternalInvest: '对外投资', DeptSetup: '部门设立', OperatorHandover: '操作员移交', Correction: '更正',
   PeriodClose: '期间结账', EmployeeLeave: '员工离职', CompanyChange: '公司信息变更', ShareholderDeath: '股东离世',
-  Guarantee: '担保', General: '一般议案', AccountManage: '账号管理', Donation: '对外捐赠'
+  Guarantee: '担保', General: '一般议案', AccountManage: '账号管理', Donation: '对外捐赠', TaxPolicy: '税务政策生效'
 };
 const TODO_CN = {
   TaxFiling: '税务申报', BusinessRegistry: '工商变更', SocialInsurance: '参保登记', AnnualAudit: '年度审计（一人公司）',
@@ -329,10 +329,11 @@ const RENDER = {
   },
   async fin() {
     const p = ($('finPeriod') && $('finPeriod').value) || new Date().toISOString().slice(0, 7);
-    const [vo, rp, tb, ap, tx, tr, dn] = await Promise.all([
+    const [vo, rp, tb, ap, tx, tr, dn, tp, an] = await Promise.all([
       api('/api/vouchers?period=' + encodeURIComponent(p)), api('/api/reports?period=' + encodeURIComponent(p)),
       api('/api/trial-balance?period=' + encodeURIComponent(p)), api('/api/arap'),
-      api('/api/tax-return?period=' + encodeURIComponent(p)), api('/api/tax-returns'), api('/api/donations')]);
+      api('/api/tax-return?period=' + encodeURIComponent(p)), api('/api/tax-returns'), api('/api/donations'),
+      api('/api/tax-policies'), api('/api/analytics')]);
     const bs = rp.balanceSheet, inc = rp.income, cf = rp.cashFlow;
     const balTable = (arr) => table([['code', '科目码'], ['name', '科目'], ['balance', '余额']], arr, { balance: money });
     let h = `<h2>财务会计（科目·凭证·报表·往来）</h2>
@@ -340,6 +341,9 @@ const RENDER = {
     <button class="ghost" onclick="printReport('财务报表（${esc(p)}）')">导出报表 PDF</button>
     <span class="hint">凭证=账本按源事件归集（不重复建账）；三表=科目聚合；与治理事件链同源、可逐笔追溯。导出=打开打印视图，选“另存为 PDF”即可。</span></div>
     <p class="hint">三张表怎么看：<b>资产负债表</b>=公司现在有多少家底（资产）、欠多少（负债）、股东剩多少（权益），三者必须相等；<b>利润表</b>=这段时间赚了多少（收入−费用=净利）；<b>现金流量表</b>=钱实际进出多少（利润≠现金，赊销有利润没现金）。数字不平会标红，先查“流水异常/试算平衡”待办再结账。</p>
+    <h3>经营趋势与预警（最近 12 期）</h3>
+    ${table([['period', '期间'], ['rev', '收入'], ['exp', '费用'], ['net', '净利']], an.series, { rev: money, exp: money, net: money })}
+    <p>${an.alerts.map(a => `<span class="tag ${a.level === 'ok' ? 'ok' : 'warn'}">${esc(a.kind)}</span> ${esc(a.msg)}`).join('<br>')}</p>
     <h3>资产负债表（截至 ${esc(p)}） ${tag(bs.balanced ? '资产=负债+权益' : '不平衡！', { '资产=负债+权益': 'ok', '不平衡！': 'err' })}</h3>
     <div class="grid2"><div><h4>资产 ${money(bs.totalAssets)}</h4>${balTable(bs.assets)}</div><div><h4>负债 ${money(bs.totalLiabilities)}</h4>${balTable(bs.liabilities)}</div></div>
     <h4>权益 ${money(bs.totalEquity)}</h4>${balTable(bs.equity)}
@@ -369,7 +373,9 @@ const RENDER = {
       + `<p class="hint">增值税销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}；附加=应纳增值税×12%；所得税=（年度累计利润 ${money(tx.cit.profit)}−公益捐赠扣除 ${money(tx.cit.donationDeduction)}）×25%（小微优惠另行适用）；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`
       + `<h3>已申报/已缴纳</h3>` + table([['period', '期间'], ['kind', '税种'], ['amount', '金额'], ['status', '状态']], tr, { amount: money })
       + `<h3>对外捐赠台账（${dn.length} 笔）</h3>` + table([['donation_id', '编号'], ['recipient', '受赠方'], ['channel', '渠道'], ['amount', '金额'], ['donated_on', '日期'], ['receipt_no', '票据号'], ['deductible', '税前扣除']], dn, { amount: money, donated_on: v => (v || '').slice(0, 10), channel: v => ({ PublicWelfareOrg: '公益性社会组织', Government: '政府机关', Direct: '直接捐赠' }[v] || v), deductible: v => v ? tag('可扣除', 'ok') : tag('不可扣除', 'warn') })
-      + `<p class="hint">捐赠抵的是<b>企业所得税</b>：经由公益性社会组织或县级以上政府机关的公益性捐赠、取得合规票据的，在年度利润总额 12% 以内扣除，超额结转以后三年（先扣当年、再扣结转）；直接捐赠或无合规票据不得扣除。本年限额 ${money(tx.cit.donation?.cap)}、符合口径捐赠 ${money(tx.cit.donation?.eligibleThisYear)}、本年扣除 ${money(tx.cit.donation?.deducted)}、结转余额 ${money(tx.cit.donation?.carryforward)}。流程：先录「对外捐赠 Donation」决议 → 操作员提交「对外捐赠」事件（附票据依据）→ 账入营业外支出、所得税草稿自动调减。</p>`;
+      + `<p class="hint">捐赠抵的是<b>企业所得税</b>：经由公益性社会组织或县级以上政府机关的公益性捐赠、取得合规票据的，在年度利润总额 12% 以内扣除，超额结转以后三年（先扣当年、再扣结转）；直接捐赠或无合规票据不得扣除。本年限额 ${money(tx.cit.donation?.cap)}、符合口径捐赠 ${money(tx.cit.donation?.eligibleThisYear)}、本年扣除 ${money(tx.cit.donation?.deducted)}、结转余额 ${money(tx.cit.donation?.carryforward)}。流程：先录「对外捐赠 Donation」决议 → 操作员提交「对外捐赠」事件（附票据依据）→ 账入营业外支出、所得税草稿自动调减。</p>`
+      + `<h3>税务政策版本管道（${tp.length} 条）</h3>` + table([['policy_id', '编号'], ['kind', '类别'], ['title', '标题'], ['version', '版本'], ['status', '状态'], ['effective_from', '生效日'], ['source_url', '来源']], tp, { kind: v => ({ CIT: '企业所得税', Surcharge: '附加税费' }[v] || v), status: v => tag({ Draft: '草稿待审核', Active: '生效', Superseded: '已替代' }[v] || v, { 草稿待审核: 'warn', 生效: 'ok', 已替代: 'dim' }), effective_from: v => (v || '').slice(0, 10) })
+      + `<p class="hint">管道：抓取录入（原文标题+链接+参数草稿）→ 三会「税务政策 TaxPolicy」决议人工审核 → 操作员提交生效（版本号自增、同类旧版自动替代）→ 所得税/附加草稿自动引用生效版本税率；未配置用标准默认。政策原文与审核决议永久入链可追溯。</p>`;
     $('tabBody').innerHTML = h;
   },
   async erp() {
@@ -1131,6 +1137,8 @@ const TEMPLATES = {
   ContractMilestonePerformed: { contractId: 'CT-001', milestone: '交付验收合格', performedOn: '2026-12-09', amount: 0 },
   ContractArchived: { contractId: 'CT-001' },
   DonationMade: { donationId: 'DN-001', recipient: '××慈善基金会', channel: 'PublicWelfareOrg', amount: 10000, donatedOn: '2026-12-09', receiptNo: '填写公益事业捐赠票据号', purpose: '救灾/助学等公益用途' },
+  TaxPolicyFetched: { policyId: 'TP-CIT-2026', kind: 'CIT', title: '小微企业所得税优惠', sourceUrl: '政策原文链接', params: { rate: 0.20 } },
+  TaxPolicyActivated: { policyId: 'TP-CIT-2026' },
   EmployeeHired: { employeeId: 'e1', partyId: 'e1', name: '张三', position: '工程师', hireDate: '2026-11-01', contractId: 'CT-001', gender: '男', age: 28, department: '技术部', skills: 'Java/运维', salaryType: 'Fixed', baseSalary: 8000, siStatus: '办理中', bankAccount: '6222000011112222（银行代发收款账号）', bankName: '开户行（可选）', emergencyContact: '家属电话（可选）' },
   PayrollRun: { period: '2026-11' },
   PayrollPaid: { period: '2026-11', totalAmount: 6552 },
@@ -2250,7 +2258,7 @@ function sgMethodHint() {
   const m = $('sgMethod').value;
   $('sgConsentBox').style.display = (m === 'PrintImage' || m === 'PrintMark') ? 'block' : 'none';
   const formal = $('sgRoute').value === 'Formal';
-  $('sgHint').textContent = m === 'ReliableESign' ? '正式电子签名须接入具备资质的第三方认证服务（接口预留）：此处填写证书参考仅做留痕，不构成可靠电子签名。'
+  $('sgHint').textContent = m === 'ReliableESign' ? '正式电子签名：须先配置第三方签章服务（环境变量）；提交时系统自动向服务商换取签署流与存证号写入证书参考并入链；未配置或服务商不可达将拒绝提交。'
     : m === 'LocalBio' ? '请使用「Passkey本地生物验证签署」按钮：指纹/面容在设备本地完成，系统只验签断言。'
     : m === 'PrintMark' ? '屏幕按压为符号性指印标记：普通触摸屏不能读取指纹纹路。真实指印请选「真实纸面手印」拍照上传或使用适配指纹采集设备。'
     : m === 'CompanySeal' ? '公司电子盖章请走上方印章使用审批流程。'
@@ -2376,6 +2384,10 @@ async function sgSubmit() {
       if (!pr) throw new Error('须上传指印/手印图像');
       payload.signatureHash = pr.hash; evidence.push(pr);
     } else if (m === 'LocalBio') { throw new Error('请使用「Passkey本地生物验证签署」按钮'); }
+    else if (m === 'ReliableESign') {
+      const es = await api('/api/esign/sign', 'POST', { docRef: payload.docRef, docHash: payload.docHash, signer: ME.userId || '', options: { route: payload.route } });
+      payload.certRef = 'esign:' + es.provider + ':' + es.flowId + ':' + es.evidence;
+    }
     const j = await api('/api/sign', 'POST', { payload, evidence, opSecret: $('sgOp').value });
     $('sgMsg').className = 'msg ok'; $('sgMsg').textContent = '签署留痕 ' + j.signId + '：签名与用户/身份/文件版本/时间关联入链。';
     openTab('seals');

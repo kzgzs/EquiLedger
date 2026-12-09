@@ -212,6 +212,8 @@ public static partial class Projection
             case "ContractMilestonePerformed": await ContractMilestonePerformed(c); break;
             case "ContractArchived": await ContractArchived(c); break;
             case "DonationMade": await DonationMade(c); break;
+            case "TaxPolicyFetched": await TaxPolicyFetched(c); break;
+            case "TaxPolicyActivated": await TaxPolicyActivated(c); break;
             case "EvidenceUploaded": await EvidenceUploaded(c); break;
             case "ShareSubscription": await ShareSubscription(c); break;
             case "CapitalPaidIn": await CapitalPaidIn(c); break;

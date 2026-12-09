@@ -643,6 +643,17 @@ CREATE TABLE IF NOT EXISTS proj.donations (
     source_event_id UUID NOT NULL
 );
 GRANT SELECT, INSERT, UPDATE ON proj.donations TO equi_app;
+CREATE TABLE IF NOT EXISTS proj.tax_policies (
+    policy_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,                  -- CIT/Surcharge
+    title TEXT NOT NULL, source_url TEXT NOT NULL,
+    params JSONB NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL,                -- Draft/Active/Superseded
+    version INT NOT NULL DEFAULT 0,
+    effective_from DATE, fetched_at TIMESTAMPTZ,
+    source_event_id UUID NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE ON proj.tax_policies TO equi_app;
 
 -- 身份权限与安全基础：操作密码/账号状态/三会表决主体/质询/一次性邀请链接（幂等迁移）
 ALTER TABLE proj.accounts ADD COLUMN IF NOT EXISTS op_hash TEXT;

@@ -33,7 +33,7 @@ public static class Guard
     };
     private static readonly HashSet<string> RoutineOrResolution = new()
     {
-        "ExpenseRecorded", "ContractSigned", "EmployeeHired", "SalesOrderConfirmed", "DonationMade"
+        "ExpenseRecorded", "ContractSigned", "EmployeeHired", "SalesOrderConfirmed", "DonationMade", "TaxPolicyActivated"
     };
     /// <summary>重要操作清单：需操作密码二次认证（股权/分红执行/规则/更正/权限/大额资金/关键处置）。</summary>
     public static readonly HashSet<string> CriticalOps = new()
@@ -59,7 +59,7 @@ public static class Guard
     private static readonly HashSet<string> ExecutionOrCollection = new()
     {
         "CapitalPaidIn", "DividendPaid", "CollectionReceived", "RevenueRecorded",
-        "ContractMilestonePerformed", "ContractArchived",
+        "ContractMilestonePerformed", "ContractArchived", "TaxPolicyFetched",
         "PayrollRun", "BankFlowImported", "EvidenceUploaded", "RelationDeclared", "InvestorQualified", "ShareholderDeceased", "TodoCompleted", "LegalEntryAdded", "InvestmentReturnReceived", "PayrollPaid",
         "FixedAssetAcquired", "FixedAssetDepreciationRun", "StockReceived", "StockIssued", "StockCounted", "MaterialDefined", "WarehouseDefined", "EquipmentRegistered", "ProductionCompleted",
         "PurchaseRequested", "PurchaseOrderCreated", "PurchaseDelivered", "PurchaseInspected", "PurchasePaid", "LoanInterestAccrued", "TaxPaid",
@@ -72,7 +72,7 @@ public static class Guard
     };
     private static readonly Dictionary<string, string> RoutineCategory = new()
     {
-        ["ExpenseRecorded"] = "Expense", ["ContractSigned"] = "Contract", ["EmployeeHired"] = "Hire", ["SalesOrderConfirmed"] = "Sales", ["DonationMade"] = "Donation"
+        ["ExpenseRecorded"] = "Expense", ["ContractSigned"] = "Contract", ["EmployeeHired"] = "Hire", ["SalesOrderConfirmed"] = "Sales", ["DonationMade"] = "Donation", ["TaxPolicyActivated"] = "TaxPolicy"
     };
     private static readonly Dictionary<string, string[]> AllowedResolutionKinds = new()
     {
@@ -432,7 +432,8 @@ public static class Guard
                     break;
                 case "ReliableESign":
                     if (Ps("certRef") == "") throw new GuardException("CertRequired", "正式电子签名须关联具备资质的第三方认证服务证书（接口预留，当前仅证书留痕）");
-                    if (!EquiLedger.Engine.SignProvider.Configured) throw new GuardException("EsignNotConfigured", "可靠电子签名须接入第三方签章服务（EQUI_ESIGN_PROVIDER），当前适配层预留未接入");
+                    if (!EquiLedger.Engine.SignProvider.Configured) throw new GuardException("EsignNotConfigured", "可靠电子签名须配置第三方签章服务（EQUI_ESIGN_PROVIDER/API_BASE/APP_ID/APP_SECRET），当前未接入");
+                    if (!Ps("certRef").StartsWith("esign:")) throw new GuardException("EsignEvidenceMissing", "可靠电子签名须先经 /api/esign/sign 取得服务商签署流与存证号写入 certRef（格式 esign:服务商:flowId:evidence）");
                     break;
                 case "CompanySeal":
                     throw new GuardException("RoleDenied", "公司电子盖章须走印章使用审批流程（SealStamped），不得直接留痕");
@@ -585,6 +586,17 @@ public static class Guard
                     if (sb2.Count == 0 || Pg.D(sb2[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "销售出库库存不足（物料/仓库/数量填写有误，或留空不结转成本）");
                 }
                 break;
+            case "TaxPolicyFetched":
+                if (Ps("kind") is not ("CIT" or "Surcharge")) throw new GuardException("BadParams", "政策类别须为 CIT（企业所得税）/Surcharge（附加税费）");
+                if (Ps("title") == "" || Ps("sourceUrl") == "") throw new GuardException("BadParams", "政策标题与原文链接必填（抓取留痕）");
+                break;
+            case "TaxPolicyActivated":
+                {
+                    var tp = await conn.Rows("SELECT status FROM proj.tax_policies WHERE policy_id=@i", ("i", Ps("policyId")));
+                    if (tp.Count == 0) throw new GuardException("NoPolicy", "政策草稿不存在（先抓取录入）");
+                    if (Pg.S(tp[0]["status"]) != "Draft") throw new GuardException("BadStatus", "仅草稿可审核生效（已生效的走新版本替代）");
+                    break;
+                }
             case "DonationMade":
                 if (Pd("amount") <= 0) throw new GuardException("BadParams", "捐赠金额须为正");
                 if (Ps("recipient") == "") throw new GuardException("BadParams", "受赠方必填");

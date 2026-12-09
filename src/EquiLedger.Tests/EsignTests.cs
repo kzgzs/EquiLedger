@@ -8,6 +8,7 @@ using Xunit;
 namespace EquiLedger.Tests;
 
 /// <summary>1.8.1 签署可信增强：外部签章适配层预留闸＋个人签署证据列入链可复验。</summary>
+[Collection("EsignEnv")]
 public class EsignTests : IAsyncLifetime
 {
     private readonly Fixture _f = new();

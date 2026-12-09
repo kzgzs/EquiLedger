@@ -44,6 +44,8 @@ public static class NotifyPolicy
         ["ContractMilestonePerformed"] = (Level.Internal, new[] { "company", "department" }),
         ["ContractArchived"] = (Level.Internal, new[] { "company" }),
         ["DonationMade"] = (Level.Internal, new[] { "company", "board" }),
+        ["TaxPolicyFetched"] = (Level.Internal, new[] { "company" }),
+        ["TaxPolicyActivated"] = (Level.High, new[] { "company", "board" }),
         ["InvestmentMade"] = (Level.Internal, new[] { "company", "board", "shareholder" }),
         ["InvestmentReceived"] = (Level.Internal, new[] { "company", "board", "shareholder" }),
         ["InvestmentReturnReceived"] = (Level.Internal, new[] { "company", "board", "shareholder" }),

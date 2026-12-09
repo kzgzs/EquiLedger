@@ -364,6 +364,27 @@ public static partial class Projection
         c.Impact($"对外捐赠 {c.Pd("amount")}（{c.Ps("recipient")}，{(channel == "Direct" ? "直接捐赠" : channel == "Government" ? "经由政府机关" : "经由公益性社会组织")}）；{(ded ? "取得合规票据，企业所得税前按年度利润总额12%限额扣除、超额结转三年" : "不符合税前扣除条件（直接捐赠或无合规票据），汇算清缴全额调增")}");
     }
 
+    private static async Task TaxPolicyFetched(ApplyCtx c)
+    {
+        await c.ExecJ("INSERT INTO proj.tax_policies(policy_id,kind,title,source_url,params,status,version,fetched_at,source_event_id) VALUES(@i,@k,@t,@u,@p,'Draft',0,@f,@e)",
+            new[] { ("p", c.P["params"] ?? new JsonObject()) },
+            ("i", c.Ps("policyId")), ("k", c.Ps("kind")), ("t", c.Ps("title")), ("u", c.Ps("sourceUrl")),
+            ("f", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
+        c.Impact($"税务政策抓取入链：{c.Ps("policyId")}（{c.Ps("kind")}，{c.Ps("title")}，来源 {c.Ps("sourceUrl")}）——草稿待人工审核决议");
+    }
+
+    private static async Task TaxPolicyActivated(ApplyCtx c)
+    {
+        var pid = c.Ps("policyId");
+        var row = (await c.Rows("SELECT kind FROM proj.tax_policies WHERE policy_id=@i", ("i", pid)))[0];
+        var kind = Pg.S(row["kind"]);
+        var ver = Convert.ToInt32(await c.Scalar("SELECT COALESCE(MAX(version),0)+1 FROM proj.tax_policies WHERE kind=@k AND status<>'Draft'", ("k", kind)));
+        await c.Exec("UPDATE proj.tax_policies SET status='Superseded' WHERE kind=@k AND status='Active'", ("k", kind));
+        await c.Exec("UPDATE proj.tax_policies SET status='Active',version=@v,effective_from=@d WHERE policy_id=@i",
+            ("v", ver), ("d", DateOnly.FromDateTime(c.Evt.OccurredAt.UtcDateTime).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)), ("i", pid));
+        c.Impact($"税务政策生效：{pid} v{ver}（{kind}），同类旧版本自动替代；所得税/附加草稿自下一查询起引用该版本税率");
+    }
+
     private static async Task EvidenceUploaded(ApplyCtx c)
     {
         await c.Exec("INSERT INTO proj.evidence_files(file_hash,file_name,stored_path,uploaded_by,uploaded_at) VALUES(@h,@n,@p,@u,@t) ON CONFLICT DO NOTHING",
