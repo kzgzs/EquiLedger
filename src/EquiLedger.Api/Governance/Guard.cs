@@ -68,7 +68,8 @@ public static class Guard
         "EsopApplied", "EsopReviewed", "EsopVested", "VirtualDividendPaid",
         "DeviceRegistered", "ScanPacketCreated", "ScanAccepted", "ScanQuarantined", "ScanReviewResolved",
         "QualityInspected", "LogisticsScanned", "SalesScanned",
-        "BizRecorded", "BizStatusChanged"
+        "BizRecorded", "BizStatusChanged",
+        "CompanyTaxProfileSet", "ComplianceCalendarRun", "VatGeneralDeclared"
     };
     private static readonly Dictionary<string, string> RoutineCategory = new()
     {
@@ -178,6 +179,21 @@ public static class Guard
                     if (accs.Count(a => a!["role"]?.GetValue<string>() == "Operator") != 1)
                         throw new GuardException("SoloRoles", "独资类主体须且仅须一名授权操作员");
                 }
+            }
+            // 2.3.0 登记字段校验：地区/身份枚举＋新公司法五年出资硬闸（2024-07-01 后设立的有限公司）
+            if (p["company"] is JsonObject co2)
+            {
+                var zone = co2["regionZone"]?.GetValue<string>() ?? "Urban";
+                if (zone is not ("Urban" or "CountyTown" or "Other")) throw new GuardException("BadParams", "地区档须为 Urban（市区）/CountyTown（县城·镇）/Other（其他）");
+                var vt = co2["vatTaxpayerType"]?.GetValue<string>() ?? "SmallScale";
+                if (vt is not ("SmallScale" or "General")) throw new GuardException("BadParams", "纳税人身份须为 SmallScale（小规模）/General（一般纳税人）");
+                if ((co2["vatPeriod"]?.GetValue<string>() ?? "Month") is not ("Month" or "Quarter")) throw new GuardException("BadParams", "小规模申报期须为 Month（按月）/Quarter（按季）");
+                var est = co2["establishedDate"]?.GetValue<string>();
+                var cd = co2["contributionDeadline"]?.GetValue<string>();
+                if (est != null && cd != null && DateOnly.TryParse(est, out var eD) && DateOnly.TryParse(cd, out var cD)
+                    && eD >= new DateOnly(2024, 7, 1) && co2["type"]?.GetValue<string>() is "有限责任公司" or "一人有限责任公司" or "外商投资企业"
+                    && cD > eD.AddYears(5))
+                    throw new GuardException("BadParams", "新《公司法》第47条：2024-07-01 后设立的有限公司认缴出资须自成立之日起五年内缴足，出资日期超期");
             }
             return;
         }
@@ -585,6 +601,26 @@ public static class Guard
                     var sb2 = await conn.Rows("SELECT qty FROM proj.stock_balances WHERE material_id=@m AND warehouse=@w", ("m", Ps("materialId")), ("w", Ps("warehouse")));
                     if (sb2.Count == 0 || Pg.D(sb2[0]["qty"]) < Pd("qty")) throw new GuardException("InsufficientStock", "销售出库库存不足（物料/仓库/数量填写有误，或留空不结转成本）");
                 }
+                goto case "RevenueRecorded";
+            case "RevenueRecorded":
+                // 2.3.0 一般纳税人销售必须带销项税率（13/9/6/0），小规模无需
+                {
+                    var vtG = await conn.Scalar("SELECT vat_taxpayer_type FROM proj.company WHERE id=1");
+                    if (Pg.S(vtG) == "General" && (!p.ContainsKey("taxRate") || Pd("taxRate") is not (0.13m or 0.09m or 0.06m or 0m)))
+                        throw new GuardException("BadParams", "一般纳税人销售/收入须选销项税率 13%/9%/6%/0%");
+                }
+                break;
+            case "CompanyTaxProfileSet":
+                if (Ps("regionZone") != "" && Ps("regionZone") is not ("Urban" or "CountyTown" or "Other")) throw new GuardException("BadParams", "地区档须为 Urban/CountyTown/Other");
+                if (Ps("vatTaxpayerType") != "" && Ps("vatTaxpayerType") is not ("SmallScale" or "General")) throw new GuardException("BadParams", "纳税人身份须为 SmallScale/General");
+                if (Ps("vatPeriod") != "" && Ps("vatPeriod") is not ("Month" or "Quarter")) throw new GuardException("BadParams", "申报期须为 Month/Quarter");
+                if (Ps("accountingStandard") != "" && Ps("accountingStandard") is not ("SmallEnterprise" or "Enterprise")) throw new GuardException("BadParams", "会计准则须为 SmallEnterprise（小企业）/Enterprise（企业）");
+                if (p.ContainsKey("invoiceQuota") && Pd("invoiceQuota") < 0) throw new GuardException("BadParams", "开票额度不能为负");
+                break;
+            case "VatGeneralDeclared":
+                if (!System.Text.RegularExpressions.Regex.IsMatch(Ps("period"), @"^\d{4}-\d{2}$")) throw new GuardException("BadParams", "期间格式 YYYY-MM");
+                if (Pg.S(await conn.Scalar("SELECT vat_taxpayer_type FROM proj.company WHERE id=1")) != "General")
+                    throw new GuardException("BadParams", "仅一般纳税人可结算销项进项留抵；小规模走月度销售额口径");
                 break;
             case "TaxPolicyFetched":
                 if (Ps("kind") is not ("CIT" or "Surcharge")) throw new GuardException("BadParams", "政策类别须为 CIT（企业所得税）/Surcharge（附加税费）");

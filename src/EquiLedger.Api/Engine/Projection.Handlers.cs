@@ -62,10 +62,16 @@ public static partial class Projection
     private static async Task CompanyFounded(ApplyCtx c)
     {
         var co = (JsonObject)c.P["company"]!;
-        await c.ExecJ("INSERT INTO proj.company(id,name,company_type,registered_capital,industry_tags,emergency_contact,source_event_id) VALUES(1,@n,@t,@rc,@it,@ec,@e) ON CONFLICT DO NOTHING",
+        object? D(JsonNode? n) => n is JsonValue v && DateOnly.TryParse(v.GetValue<string>(), out var d) ? d : DBNull.Value;
+        await c.ExecJ("INSERT INTO proj.company(id,name,company_type,registered_capital,industry_tags,emergency_contact,region_province,region_city,region_zone,vat_taxpayer_type,vat_period,established_date,contribution_deadline,accounting_standard,registration_liaison,source_event_id) VALUES(1,@n,@t,@rc,@it,@ec,@rp,@rci,@rz,@vt,@vp,@ed,@cd,@as,@rl,@e) ON CONFLICT DO NOTHING",
             new[] { ("it", co["industryTags"] ?? new JsonArray()), ("ec", co["emergencyContact"] ?? new JsonObject()) },
             ("n", co["name"]!.GetValue<string>()), ("t", co["type"]!.GetValue<string>()),
-            ("rc", co["registeredCapital"]!.GetValue<decimal>()), ("e", c.Evt.EventId));
+            ("rc", co["registeredCapital"]!.GetValue<decimal>()), ("e", c.Evt.EventId),
+            ("rp", co["regionProvince"]?.GetValue<string>() ?? ""), ("rci", co["regionCity"]?.GetValue<string>() ?? ""),
+            ("rz", co["regionZone"]?.GetValue<string>() ?? "Urban"), ("vt", co["vatTaxpayerType"]?.GetValue<string>() ?? "SmallScale"),
+            ("vp", co["vatPeriod"]?.GetValue<string>() ?? "Month"),
+            ("ed", D(co["establishedDate"])), ("cd", D(co["contributionDeadline"])),
+            ("as", co["accountingStandard"]?.GetValue<string>() ?? "SmallEnterprise"), ("rl", co["registrationLiaison"]?.GetValue<string>() ?? ""));
 
         foreach (JsonObject a in (JsonArray)c.P["accounts"]!)
         {
@@ -607,21 +613,91 @@ public static partial class Projection
         c.Impact($"分红已支付 {net} 元（{planId}），代扣个税已申报");
     }
 
+    private static async Task<decimal> GrossSales(ApplyCtx c, string period, int months)
+    {
+        var from = months == 3 ? DateOnly.Parse(period + "-01").AddMonths(-(DateOnly.Parse(period + "-01").Month - 1) % 3).ToString("yyyy-MM") : period;
+        return Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(amount),0) FROM proj.revenue_gross WHERE period>=@f AND period<=@p", ("f", from), ("p", period)));
+    }
+
+    private static async Task<(string type, int months)> VatMode(ApplyCtx c)
+    {
+        var r = (await c.Rows("SELECT vat_taxpayer_type,vat_period FROM proj.company WHERE id=1")).FirstOrDefault();
+        return (Pg.S(r?["vat_taxpayer_type"] ?? "SmallScale"), Pg.S(r?["vat_period"] ?? "Month") == "Quarter" ? 3 : 1);
+    }
+
     private static async Task RevenueRecorded(ApplyCtx c)
     {
         var amount = c.Pd("amount");
         var period = c.P["period"]?.GetValue<string>() ?? c.Period;
-        var before = Pg.D(await c.Scalar("SELECT COALESCE(SUM(credit-debit),0) FROM proj.ledger WHERE account='Revenue' AND period=@p", ("p", period)));
         var at = DateOnly.FromDateTime(c.Evt.OccurredAt.UtcDateTime);
-        var vatBefore = TaxCalc.VatSmallScale(before, at).Amount;
-        var vatAfter = TaxCalc.VatSmallScale(before + amount, at);
-        var vatDelta = vatAfter.Amount - vatBefore;
-        var net = amount - vatDelta;
+        var (vtype, vmonths) = await VatMode(c);
+        var grossBefore = await GrossSales(c, period, vmonths);
+        decimal vatDelta; decimal net;
+        if (vtype == "General")
+        {
+            var rate = c.Pd("taxRate");
+            var outp = TaxCalc.VatOutput(amount, rate);
+            vatDelta = outp.Amount; net = amount - vatDelta;
+            await c.Calc("VAT-output", period, outp);
+        }
+        else
+        {
+            var vatBefore = TaxCalc.VatSmallScale(grossBefore, vmonths, at).Amount;
+            var vatAfter = TaxCalc.VatSmallScale(grossBefore + amount, vmonths, at);
+            vatDelta = vatAfter.Amount - vatBefore; net = amount - vatDelta;
+            await c.Calc("VAT", period, vatAfter);
+            await c.Todo("TaxFiling", $"增值税申报（{period}，{(vmonths == 3 ? "本季" : "本月")}累计应纳 {vatAfter.Amount} 元）", new JsonObject { ["period"] = period, ["amount"] = vatAfter.Amount }, idSuffix: period);
+        }
         await c.Ledger(period, "Bank", amount, 0, $"销售收入回款 {c.Ps("customer")}");
         await c.Ledger(period, "Revenue", 0, net, $"收入确认 {c.Ps("customer")}（价税分离）");
         if (vatDelta != 0) await c.Ledger(period, "TaxPayable", 0, vatDelta, $"增值税计提 {period}");
-        await c.Calc("VAT", period, vatAfter);
-        await c.Todo("TaxFiling", $"增值税申报（{period}，本月累计应纳 {vatAfter.Amount} 元）", new JsonObject { ["period"] = period, ["amount"] = vatAfter.Amount }, idSuffix: period);
+        await c.Exec("INSERT INTO proj.revenue_gross(source_event_id,period,amount) VALUES(@e,@p,@a)", ("e", c.Evt.EventId), ("p", period), ("a", amount));
+    }
+
+    // 2.3.0 税务身份/地区/额度等登记（操作员例行，凭据入链）
+    private static async Task CompanyTaxProfileSet(ApplyCtx c)
+    {
+        var cur = (await c.Rows("SELECT * FROM proj.company WHERE id=1")).First();
+        string S(string key, string curKey) => c.P[key]?.GetValue<string>() is string s && s != "" ? s : Pg.S(cur[curKey]);
+        object? D(string key, string curKey) => c.P[key] is JsonValue v && DateOnly.TryParse(v.GetValue<string>(), out var d) ? d : (cur[curKey] is DateTime dt ? DateOnly.FromDateTime(dt) : (object)DBNull.Value);
+        await c.Exec(@"UPDATE proj.company SET region_province=@rp, region_city=@rci, region_zone=@rz, vat_taxpayer_type=@vt, vat_period=@vp,
+            invoice_quota=@q, contribution_deadline=@cd, accounting_standard=@as, registration_liaison=@rl, established_date=@ed, dormant_until=@du WHERE id=1",
+            ("rp", S("regionProvince", "region_province")), ("rci", S("regionCity", "region_city")), ("rz", S("regionZone", "region_zone")),
+            ("vt", S("vatTaxpayerType", "vat_taxpayer_type")), ("vp", S("vatPeriod", "vat_period")), ("q", c.P["invoiceQuota"] is JsonValue qv ? qv.GetValue<decimal>() : Pg.D(cur["invoice_quota"])),
+            ("cd", D("contributionDeadline", "contribution_deadline")), ("as", S("accountingStandard", "accounting_standard")),
+            ("rl", S("registrationLiaison", "registration_liaison")), ("ed", D("establishedDate", "established_date")), ("du", D("dormantUntil", "dormant_until")));
+        c.Impact($"税务与登记 profile 更新：纳税人身份 {S("vatTaxpayerType", "vat_taxpayer_type")}、地区 {S("regionProvince", "region_province")}/{S("regionZone", "region_zone")}");
+    }
+
+    // 2.3.0 合规日历运行：时间驱动事项入待办（幂等）＋到期日
+    private static async Task ComplianceCalendarRun(ApplyCtx c)
+    {
+        var cur = (await c.Rows("SELECT * FROM proj.company WHERE id=1")).First();
+        DateOnly? Dt(object? o) => o is DateTime dt ? DateOnly.FromDateTime(dt) : null;
+        var bo = Convert.ToInt64(await c.Scalar("SELECT COUNT(*) FROM proj.compliance_filings WHERE kind='BeneficialOwner'")) > 0 ? "Filed" : "Unknown";
+        var snap = new ComplianceCalendar.CompanySnapshot(Pg.S(cur["company_type"]), Pg.S(cur["vat_taxpayer_type"]), Dt(cur["established_date"]), Dt(cur["contribution_deadline"]), bo, Dt(cur["dormant_until"]));
+        var at = DateOnly.FromDateTime(c.Evt.OccurredAt.UtcDateTime);
+        var items = ComplianceCalendar.Items(at, snap);
+        foreach (var it in items)
+            await c.Todo(it.Kind, it.Title, new JsonObject { ["due"] = it.Due.ToString("yyyy-MM-dd"), ["basis"] = it.Basis, ["level"] = it.Level }, idSuffix: $"{it.Kind}-{it.Due:yyyy-MM}", dueAt: it.Due);
+        c.Impact($"合规日历运行（{at}）：生成/更新 {items.Count} 项法定期限待办");
+    }
+
+    // 2.3.0 一般纳税人期间结算：销项−进项＋转出−上期留抵 → 应纳/期末留抵入台账
+    private static async Task VatGeneralDeclared(ApplyCtx c)
+    {
+        var period = c.Ps("period");
+        var output = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(amount),0) FROM proj.calc_results WHERE kind='VAT-output' AND subject=@p", ("p", period)));
+        var input = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(debit),0) FROM proj.ledger WHERE account='TaxPayable' AND period=@p AND memo LIKE '采购进项税%'", ("p", period)));
+        var prevPeriod = DateOnly.Parse(period + "-01").AddMonths(-1).ToString("yyyy-MM");
+        var priorRow = await c.Rows("SELECT amount FROM proj.vat_credit_carryforward WHERE period=@p", ("p", prevPeriod));
+        var prior = priorRow.Count > 0 ? Pg.D(priorRow[0]["amount"]) : 0m;
+        var res = TaxCalc.VatGeneral(output, input, c.P["transferOut"] is JsonValue tv ? tv.GetValue<decimal>() : 0m, prior);
+        await c.Exec("INSERT INTO proj.vat_credit_carryforward(period,amount,source_event_id) VALUES(@p,@a,@e) ON CONFLICT (period) DO UPDATE SET amount=@a, source_event_id=@e",
+            ("p", period), ("a", res.EndingCredit), ("e", c.Evt.EventId));
+        await c.Calc("VAT-general", period, res.Calc);
+        await c.Todo("TaxFiling", $"一般纳税人增值税结算（{period}）：应纳 {res.Payable} 元、期末留抵 {res.EndingCredit} 元", new JsonObject { ["period"] = period, ["payable"] = res.Payable, ["credit"] = res.EndingCredit }, idSuffix: "gen-" + period);
+        c.Impact($"一般纳税人 {period} 结算：销项 {output} − 进项 {input}（暂估，发票用途确认闸接入后以已确认发票为准）− 上期留抵 {prior} → 应纳 {res.Payable}、留抵 {res.EndingCredit}");
     }
 
     private static async Task ExpenseRecorded(ApplyCtx c)
@@ -653,7 +729,26 @@ public static partial class Projection
             ("rv", rule?["__version"] is JsonValue vv ? vv.GetValue<int>() : (object)DBNull.Value),
             ("t", c.Evt.OccurredAt.UtcDateTime), ("e", c.Evt.EventId));
         await c.Ledger(c.Period, "AR", c.Pd("amount"), 0, $"应收确认 {c.Ps("orderId")}");
-        await c.Ledger(c.Period, "Revenue", 0, c.Pd("amount"), $"收入确认 {c.Ps("orderId")}（提成规则版本已锁定）");
+        // 2.3.0 价税分离按纳税人身份：一般=销项税率；小规模=累计销售额起征点/1% 差额
+        var at0 = DateOnly.FromDateTime(c.Evt.OccurredAt.UtcDateTime);
+        var (vt0, vm0) = await VatMode(c);
+        decimal vat0; 
+        if (vt0 == "General")
+        {
+            var outp = TaxCalc.VatOutput(c.Pd("amount"), c.Pd("taxRate"));
+            vat0 = outp.Amount;
+            await c.Calc("VAT-output", c.Period, outp);
+        }
+        else
+        {
+            var gb = await GrossSales(c, c.Period, vm0);
+            var va = TaxCalc.VatSmallScale(gb + c.Pd("amount"), vm0, at0);
+            vat0 = va.Amount - TaxCalc.VatSmallScale(gb, vm0, at0).Amount;
+            await c.Calc("VAT", c.Period, va);
+        }
+        await c.Ledger(c.Period, "Revenue", 0, c.Pd("amount") - vat0, $"收入确认 {c.Ps("orderId")}（价税分离，提成规则版本已锁定）");
+        if (vat0 != 0) await c.Ledger(c.Period, "TaxPayable", 0, vat0, $"增值税销项计提 {c.Ps("orderId")}");
+        await c.Exec("INSERT INTO proj.revenue_gross(source_event_id,period,amount) VALUES(@e,@p,@a)", ("e", c.Evt.EventId), ("p", c.Period), ("a", c.Pd("amount")));
         // 2.0.0 收入与成本配比：随单出库（移动加权）结转主营业务成本
         if (c.Ps("materialId") != "")
         {

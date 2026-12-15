@@ -51,6 +51,7 @@ const EVENT_CN = {
   BonusGranted: '一次性奖金', EmployeeLeft: '员工离职结算', ShareSubscription: '增资认缴', ShareTransfer: '股权转让',
   ShareExit: '退股', ShareholderDeceased: '股东离世登记', DividendApproved: '分红方案批准', DividendPaid: '分红支付',
   SalesOrderConfirmed: '销售订单确认', CollectionReceived: '回款登记', BankFlowImported: '银行流水导入',
+  CompanyTaxProfileSet: '税务与登记变更', ComplianceCalendarRun: '合规日历运行', VatGeneralDeclared: '一般纳税人期间结算',
   PeriodClosed: '期间结账', CorrectionRecorded: '红字更正', ModuleSwitchChanged: '模块开关变更',
   InvestorQualified: '合格投资者认定', InvestmentReceived: '投资款到账', RelationDeclared: '关联关系申报',
   InvestmentMade: '对外投资', InvestmentReturnReceived: '投资回报到账', PayrollPaid: '工资发放确认',
@@ -329,11 +330,11 @@ const RENDER = {
   },
   async fin() {
     const p = ($('finPeriod') && $('finPeriod').value) || new Date().toISOString().slice(0, 7);
-    const [vo, rp, tb, ap, tx, tr, dn, tp, an] = await Promise.all([
+    const [vo, rp, tb, ap, tx, tr, dn, tp, an, prof, cal] = await Promise.all([
       api('/api/vouchers?period=' + encodeURIComponent(p)), api('/api/reports?period=' + encodeURIComponent(p)),
       api('/api/trial-balance?period=' + encodeURIComponent(p)), api('/api/arap'),
       api('/api/tax-return?period=' + encodeURIComponent(p)), api('/api/tax-returns'), api('/api/donations'),
-      api('/api/tax-policies'), api('/api/analytics')]);
+      api('/api/tax-policies'), api('/api/analytics'), api('/api/tax-profile'), api('/api/compliance-calendar')]);
     const bs = rp.balanceSheet, inc = rp.income, cf = rp.cashFlow;
     const balTable = (arr) => table([['code', '科目码'], ['name', '科目'], ['balance', '余额']], arr, { balance: money });
     let h = `<h2>财务会计（科目·凭证·报表·往来）</h2>
@@ -370,7 +371,30 @@ const RENDER = {
     <p class="hint">客户/供应商汇总与上面账龄、应付同源：应收=订单确认−回款核销；应付=验收合格含税−已付。回款超订单金额、付款超未付应付都会被系统拒绝；多收/预付须另立订单或决议载明。</p>`;
     h += `<h3>纳税申报草稿（${esc(p)}，账本自动归集）</h3>` + table([['kind', '税种'], ['payable', '应纳税额']],
       [{ kind: '增值税', payable: tx.vat.payable }, { kind: '附加税费', payable: tx.surcharge.payable }, { kind: '企业所得税（标准税率草稿）', payable: tx.cit.payable }, { kind: '个税代扣', payable: tx.iit.payable }], { payable: money })
-      + `<p class="hint">增值税销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}；附加=应纳增值税×12%；所得税=（年度累计利润 ${money(tx.cit.profit)}−公益捐赠扣除 ${money(tx.cit.donationDeduction)}）×25%（小微优惠另行适用）；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`
+      + `<p class="hint">增值税：${tx.vat.vatType === 'General' ? '一般纳税人＝销项−进项（验收暂估，发票确认闸接入后以已确认发票为准）；期末留抵 ' + money(tx.vat.endingCredit) + ' 元结转下期' : '小规模＝月销售额≤10万免征、超按1%（2027底前）'}；销项 ${money(tx.vat.output)} − 进项 ${money(tx.vat.input)}。附加税费＝城建税（${esc(tx.surcharge.zoneName)}档）＋教育费附加3%＋地方教育附加2%${tx.surcharge.half ? '，六税两费减半' : ''}${tx.surcharge.policyOverride ? '（政策管道生效版本整体覆盖）' : ''}；所得税=（年度累计利润 ${money(tx.cit.profit)}−公益捐赠扣除 ${money(tx.cit.donationDeduction)}）×政策税率；个税=工资代扣合计。申报走 TaxFiling 决议（TaxReturnFiled），缴纳走 TaxPaid。</p>`
+      + (tx.surcharge.rows && tx.surcharge.rows.length ? `<details><summary>附加税费推导单（地区引擎）</summary>${table([['Step', '步骤'], ['Formula', '算式'], ['Value', '金额'], ['Policy', '依据']], tx.surcharge.rows, { Value: money })}</details>` : '')
+      + `<h3>税务与登记档案（营业执照口径）</h3>`
+      + (prof.founded === false ? '<p class="hint">公司尚未设立。</p>' : `<div class="panel m-card"><p>纳税人身份：<b>${esc(prof.vatTypeName)}</b>（${esc(prof.vatPeriodName || '')}） · 所在地：${esc(prof.region_province || '未填')}${esc(prof.region_city || '')}（${esc(prof.zoneName)}，城建税 ${Math.round(prof.urbanRate * 100)}%） · 开票额度：${money(prof.invoice_quota)} · 会计准则：${prof.accounting_standard === 'Enterprise' ? '企业会计准则' : '小企业会计准则'} · 成立日期：${(prof.established_date || '').slice(0, 10) || '未填'} · 出资期限：${(prof.contribution_deadline || '').slice(0, 10) || '未填'} · 登记联络员：${esc(prof.registration_liaison || '未填')}</p>
+        <div class="row"><select id="tpVat"><option value="">身份不变</option><option value="SmallScale">小规模纳税人</option><option value="General">一般纳税人</option></select>
+        <select id="tpPeriod"><option value="">申报期不变</option><option value="Month">按月</option><option value="Quarter">按季</option></select>
+        <select id="tpZone"><option value="">地区档不变</option><option value="Urban">市区7%</option><option value="CountyTown">县城·镇5%</option><option value="Other">其他1%</option></select>
+        <input id="tpProv" placeholder="省（营业执照）" style="width:110px"><input id="tpCity" placeholder="市/县" style="width:90px">
+        <input id="tpQuota" type="number" placeholder="月开票额度" style="width:110px"><input id="tpEst" placeholder="成立日期YYYY-MM-DD" style="width:150px"><input id="tpCd" placeholder="出资期限YYYY-MM-DD" style="width:150px">
+        <button onclick="saveTaxProfile()">保存登记变更</button></div>
+        <span class="hint">变更走「税务登记 CompanyTaxProfileSet」事件入链留痕；地区档决定城建税税率，身份决定增值税算法（小规模销售额口径 / 一般纳税人销项进项留抵）。</span></div>`)
+      + (tx.vat.vatType === 'General' ? `<div class="panel m-card"><b>留抵退税资格测算（2025年第7号）</b>
+        <div class="row"><select id="crIndustry"><option value="Manufacturing">制造业等4行业</option><option value="RealEstate">房地产开发</option><option value="Other" selected>其他行业</option></select>
+        <select id="crGrade"><option value="A">信用A级</option><option value="B" selected>信用B级</option><option value="M">M级</option><option value="C">C级</option></select>
+        <select id="crSix"><option value="0">未连续6个月增量</option><option value="1">连续6个月增量&gt;0</option></select>
+        <input id="crBase" type="number" placeholder="2019年3月底留抵" style="width:150px">
+        <button onclick="estimateCreditRefund('${esc(p)}')">测算可退留抵</button></div>
+        <div id="crResult"></div>
+        <span class="hint">期末留抵取自本期结算台账；增量＝期末留抵−2019年3月底留抵。测算仅供参考，申请须决议＋税务机关办理；36个月无骗退虚开偷税记录等条件由企业自我声明并入链。</span></div>` : '')
+      + `<h3>合规日历（法定期限自动提醒）</h3>`
+      + (cal.founded === false ? '' : `<div class="row"><button onclick="runComplianceCalendar()">运行合规日历（生成到期待办）</button>${tx.vat.vatType === 'General' ? `<button class="ghost" onclick="runVatGeneral('${esc(p)}')">一般纳税人 ${esc(p)} 期结算（销项−进项−留抵）</button>` : ''}</div>`
+        + table([['Title', '事项'], ['due', '截止'], ['Level', '紧迫度'], ['Basis', '依据']], cal.items || [], { Level: v => tag({ Urgent: '紧急', Soon: '临近', Overdue: '已逾期', Normal: '常规', Watch: '观察' }[v] || v, { 紧急: 'err', 已逾期: 'err', 临近: 'warn', 常规: 'ok', 观察: 'dim' }) })
+        + `<p class="hint">日历按公司类型/纳税人身份/成立日期/出资期限/歇业状态自动推算：月度申报15日、工商年报6月30日、所得税汇算5月31日、经营所得汇算3月31日、出资5年硬闸与存量过渡期2027-06-30、受益所有人备案、政策悬崖2027-12-31等。运行后生成带截止日的待办，办结上传凭据闭环。</p>`
+        + (cal.todos && cal.todos.length ? `<h4>已生成的期限待办</h4>` + table([['title', '待办'], ['due_at', '截止'], ['status', '状态']], cal.todos, { due_at: v => (v || '').slice(0, 10), status: v => tag(v === 'Done' ? '已办结' : '待办', { 已办结: 'ok', 待办: 'warn' }) }) : ''))
       + `<h3>已申报/已缴纳</h3>` + table([['period', '期间'], ['kind', '税种'], ['amount', '金额'], ['status', '状态']], tr, { amount: money })
       + `<h3>对外捐赠台账（${dn.length} 笔）</h3>` + table([['donation_id', '编号'], ['recipient', '受赠方'], ['channel', '渠道'], ['amount', '金额'], ['donated_on', '日期'], ['receipt_no', '票据号'], ['deductible', '税前扣除']], dn, { amount: money, donated_on: v => (v || '').slice(0, 10), channel: v => ({ PublicWelfareOrg: '公益性社会组织', Government: '政府机关', Direct: '直接捐赠' }[v] || v), deductible: v => v ? tag('可扣除', 'ok') : tag('不可扣除', 'warn') })
       + `<p class="hint">捐赠抵的是<b>企业所得税</b>：经由公益性社会组织或县级以上政府机关的公益性捐赠、取得合规票据的，在年度利润总额 12% 以内扣除，超额结转以后三年（先扣当年、再扣结转）；直接捐赠或无合规票据不得扣除。本年限额 ${money(tx.cit.donation?.cap)}、符合口径捐赠 ${money(tx.cit.donation?.eligibleThisYear)}、本年扣除 ${money(tx.cit.donation?.deducted)}、结转余额 ${money(tx.cit.donation?.carryforward)}。流程：先录「对外捐赠 Donation」决议 → 操作员提交「对外捐赠」事件（附票据依据）→ 账入营业外支出、所得税草稿自动调减。</p>`
@@ -1061,6 +1085,31 @@ async function exportPkg() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'equiledger-evidence-package.json'; a.click();
 }
 async function doAnchor() { const j = await api('/api/anchor', 'POST', {}); alert(j.note); }
+async function saveTaxProfile() {
+  const payload = {};
+  const put = (k, id) => { const v = $(id).value.trim(); if (v !== '') payload[k] = isNaN(+v) || $(id).type !== 'number' ? v : +v; };
+  put('vatTaxpayerType', 'tpVat'); put('vatPeriod', 'tpPeriod'); put('regionZone', 'tpZone'); put('regionProvince', 'tpProv'); put('regionCity', 'tpCity');
+  put('invoiceQuota', 'tpQuota'); put('establishedDate', 'tpEst'); put('contributionDeadline', 'tpCd');
+  if (!Object.keys(payload).length) { alert('未填写任何变更项'); return; }
+  try { const j = await api('/api/events', 'POST', { type: 'CompanyTaxProfileSet', payload, evidence: [] }); alert('已入链 seq=' + j.seq); openTab('fin'); }
+  catch (e) { alert('拒绝：' + e.message); }
+}
+async function runComplianceCalendar() {
+  try { const j = await api('/api/events', 'POST', { type: 'ComplianceCalendarRun', payload: {}, evidence: [] }); alert('合规日历已运行，seq=' + j.seq + '；到期待办见下方列表'); openTab('fin'); }
+  catch (e) { alert('拒绝：' + e.message); }
+}
+async function runVatGeneral(period) {
+  const t = prompt('本期进项转出金额（无则填0）：', '0'); if (t === null) return;
+  try { const j = await api('/api/events', 'POST', { type: 'VatGeneralDeclared', payload: { period, transferOut: +t || 0 }, evidence: [] }); alert('结算已入链 seq=' + j.seq + '：' + (j.impacts || []).join('；')); openTab('fin'); }
+  catch (e) { alert('拒绝：' + e.message); }
+}
+async function estimateCreditRefund(period) {
+  const q = `period=${encodeURIComponent(period)}&industry=${$('crIndustry').value}&grade=${$('crGrade').value}&sixMonths=${$('crSix').value}&baseCredit=${encodeURIComponent($('crBase').value || '0')}`;
+  const r = await api('/api/vat-credit-refund?' + q);
+  $('crResult').innerHTML = `<p>期末留抵 ${money(r.endingCredit)} − 基期留抵 ${money(r.baseCredit)} = 增量 ${money(r.increment)} → <b>可退测算 ${money(r.refundable)}</b></p>`
+    + table([['Step', '步骤'], ['Formula', '算式'], ['Value', '金额'], ['Policy', '依据']], r.rows, { Value: money })
+    + `<p class="hint">${esc(r.note)}</p>`;
+}
 
 // ---------- 开发者信息（部署时修改此处；二维码图片放 web/dev-wechat-qr.png） ----------
 const DEVELOPER = { name: 'XTZDDJ', wechat: 'XTZDDJ', qq: '248197309 / 68822685', email: 'admin@djkz.top', qr: '/dev-wechat-qr.png' };
@@ -1143,7 +1192,7 @@ const TEMPLATES = {
   PasskeyRemoved: { credentialId: '凭据ID', userId: '本人' },
   ResolutionComment: { resolutionNo: 'RES-2026-002', comment: '质询或意见内容', role: 'Supervisor' },
   CapitalPaidIn: { partyId: 'alice', amount: 600000, premium: 0 },
-  RevenueRecorded: { amount: 1000000, customer: '客户X' },
+  RevenueRecorded: { amount: 1000000, customer: '客户X', taxRate: 0.13 },
   ExpenseRecorded: { amount: 3000, category: '办公', payee: '供应商A', payeeAccount: '6222000011112222' },
   RuleActivated: { ruleId: 'wage-e1', kind: 'Payroll.Standard', subject: 'e1', params: { monthly: 8000 } },
   ContractSigned: { contractId: 'CT-001', category: '人事类', contractType: '劳动合同', parties: ['e1'], secrecy: 'Restricted', docHash: '填写上传依据的哈希', clauses: [], supplementOf: '', renewalOf: '' },
@@ -1152,6 +1201,9 @@ const TEMPLATES = {
   DonationMade: { donationId: 'DN-001', recipient: '××慈善基金会', channel: 'PublicWelfareOrg', amount: 10000, donatedOn: '2026-12-09', receiptNo: '填写公益事业捐赠票据号', purpose: '救灾/助学等公益用途' },
   TaxPolicyFetched: { policyId: 'TP-CIT-2026', kind: 'CIT', title: '小微企业所得税优惠', sourceUrl: '政策原文链接', params: { rate: 0.20 } },
   TaxPolicyActivated: { policyId: 'TP-CIT-2026' },
+  CompanyTaxProfileSet: { vatTaxpayerType: 'SmallScale', vatPeriod: 'Month', regionProvince: '河南省', regionCity: '南阳', regionZone: 'Urban', invoiceQuota: 100000, establishedDate: '2026-01-01', contributionDeadline: '2030-12-31', accountingStandard: 'SmallEnterprise', registrationLiaison: '张三' },
+  ComplianceCalendarRun: {},
+  VatGeneralDeclared: { period: '2026-12', transferOut: 0 },
   EmployeeHired: { employeeId: 'e1', partyId: 'e1', name: '张三', position: '工程师', hireDate: '2026-11-01', contractId: 'CT-001', gender: '男', age: 28, department: '技术部', skills: 'Java/运维', salaryType: 'Fixed', baseSalary: 8000, siStatus: '办理中', bankAccount: '6222000011112222（银行代发收款账号）', bankName: '开户行（可选）', emergencyContact: '家属电话（可选）' },
   PayrollRun: { period: '2026-11' },
   PayrollPaid: { period: '2026-11', totalAmount: 6552 },
@@ -1213,7 +1265,7 @@ const TEMPLATES = {
   ShareholderDeceased: { partyId: 'bob' },
   DividendApproved: { planId: '在分红页查看候选稿编号' },
   DividendPaid: { planId: '方案编号' },
-  SalesOrderConfirmed: { orderId: 'SO-1', customer: '客户Y', amount: 200000, employeeId: 'e1', materialId: '', warehouse: '', qty: 0 },
+  SalesOrderConfirmed: { orderId: 'SO-1', customer: '客户Y', amount: 200000, employeeId: 'e1', taxRate: 0.13, materialId: '', warehouse: '', qty: 0 },
   CollectionReceived: { orderId: 'SO-1', amount: 200000 },
   BankFlowImported: { flows: [{ flowId: 'F1', direction: 'In', counterparty: '客户X', amount: 1000000, flowDate: '2026-11-20', refEventId: null }] },
   PeriodClosed: { period: '2026-11' },
@@ -1241,6 +1293,7 @@ const PAY_CN = {
   assetId: '资产编号', residualRate: '残值率', lifeMonths: '使用寿命(月)', acquiredDate: '取得日期', location: '存放地点', disposalDate: '处置日期', proceeds: '处置收入',
   materialId: '物料编号', unit: '单位', spec: '规格', safetyStock: '安全库存', warehouseId: '仓库编号', warehouse: '仓库', qty: '数量', unitCost: '单位成本', paid: '是否已付', supplier: '供应商', memo: '备注',
   purpose: '用途', countedQty: '实盘数量', reason: '原因', equipId: '设备编号', type: '类型', status: '状态', capacityPerDay: '日产能', linkedAssetId: '关联资产',
+  taxRate: '销项税率(一般纳税人必填13/9/6/0%)', vatTaxpayerType: '纳税人身份', vatPeriod: '小规模申报期', regionProvince: '省(营业执照)', regionCity: '市/县', regionZone: '地区档', invoiceQuota: '月开票额度', establishedDate: '成立日期', contributionDeadline: '认缴出资期限', accountingStandard: '会计准则', registrationLiaison: '登记联络员', dormantUntil: '歇业至', transferOut: '进项转出',
   orderNo: '订单号', productMaterialId: '产品物料', bom: '用料清单', qtyPer: '单件用量', equipmentId: '设备', plannedStart: '计划开始', plannedEnd: '计划完成', completedQty: '完成数量',
   reqNo: '申请单号', items: '明细行', approvedAmount: '批准金额', poNo: '采购单号', unitPrice: '单价', taxRate: '税率', expectedDate: '预计到货', deliveryNo: '送货单号', deliveredDate: '送货日期',
   inspectionNo: '验收单号', inspector: '验收人', accepted: '合格明细', rejected: '不合格明细', receiptHash: '回单哈希',

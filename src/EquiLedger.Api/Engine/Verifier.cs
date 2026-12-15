@@ -31,7 +31,8 @@ public class Verifier
         "ip_rights", "ip_events_log", "intangible_assets", "amort_runs", "esop_plans", "esop_virtual_dividends",
         "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans",
         "handovers", "emergency_cases", "archives", "form_templates",
-        "seals", "seal_usages", "sign_records", "passkey_credentials", "signed_docs"
+        "seals", "seal_usages", "sign_records", "passkey_credentials", "signed_docs",
+        "vat_credit_carryforward", "tax_region_rates", "revenue_gross"
     };
     // 邀请令牌/会话/账号/设备密钥为运营态：临时库重放会生成但不参与比对（正式库亦不清空）
 
@@ -94,6 +95,7 @@ public class Verifier
                 }
                 // 系统预置法务知识为确定性参考数据：重建后同样注入，再参与比对
                 await LegalSeed.EnsureAsync(tmpDb);
+                await TaxRegionSeed.EnsureAsync(tmpDb);
                 await using var prod = _db.Owner();
                 await using var tmpc = tmpDb.Owner();
                 // 1.8.1 个人签署证据复验：链内 Passkey 断言三件套＋公钥/challenge/rpId 离线复验签
@@ -149,6 +151,7 @@ public class Verifier
                 }
                 await tx.CommitAsync();
                 await LegalSeed.EnsureAsync(_db);
+                await TaxRegionSeed.EnsureAsync(_db);
                 return true;
             });
         }

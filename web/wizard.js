@@ -142,6 +142,8 @@
       company: {
         name, type: $('coType').value, registeredCapital: Number($('coCap').value) || 0,
         industryTags: $('coTags').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        regionProvince: $('coProv').value, regionCity: $('coCity').value.trim(), regionZone: $('coZone').value,
+        vatTaxpayerType: $('coVat').value, vatPeriod: $('coVatPeriod').value, establishedDate: $('coEst').value.trim() || undefined, contributionDeadline: $('coCd').value.trim() || undefined,
         emergencyContact: ecName ? { name: ecName, relation: $('ecRelation').value.trim(), phone: $('ecPhone').value.trim(), canInitiate: $('ecCan').checked, backup: $('ecBackup').value.trim(), docs: $('ecDocs').value.trim() } : {}
       },
       accounts, charterRules: rules,
@@ -188,7 +190,15 @@
     </select></div>
     <div><label>注册资本（元）</label><input id="coCap" type="number" value="1000000"></div>
     <div><label>行业标签（逗号分隔）</label><input id="coTags" value="软件"></div>
+    <div><label>营业执照所在地·省</label><select id="coProv"></select></div>
+    <div><label>市/县（营业执照住所）</label><input id="coCity" placeholder="如：南阳市"></div>
+    <div><label>城建税地区档（按实际所在地）</label><select id="coZone"><option value="Urban">市区 7%</option><option value="CountyTown">县城、镇 5%</option><option value="Other">其他地区 1%</option></select></div>
+    <div><label>增值税纳税人身份</label><select id="coVat"><option value="SmallScale">小规模纳税人（月销售额≤10万免征）</option><option value="General">一般纳税人（销项−进项−留抵）</option></select></div>
+    <div><label>小规模申报期</label><select id="coVatPeriod"><option value="Month">按月（起征点10万/月）</option><option value="Quarter">按季（起征点30万/季）</option></select></div>
+    <div><label>成立日期（营业执照）</label><input id="coEst" placeholder="YYYY-MM-DD"></div>
+    <div><label>认缴出资期限（有限公司≤成立+5年）</label><input id="coCd" placeholder="YYYY-MM-DD"></div>
   </div>
+  <p class="hint">地区档决定城建税税率（全国统一三档），教育费附加3%＋地方教育附加2%全国一致；小规模/小微/个体六税两费减半至2027底。纳税人身份决定增值税算法：小规模按累计销售额口径，一般纳税人按销项进项留抵口径（销售/收入事件须选13%/9%/6%/0%销项税率）。2024-07-01后设立的有限公司出资期限超5年将被拒绝（新公司法第47条）。</p>
   <h3>第三步 · 成员名单（全员实名：真实姓名 + 身份证号）</h3>
   <p class="hint">股东人数不限，点「增加成员」添加；一人公司老板在 Operator 行填认缴额即兼唯一股东。身份证号仅用于实名存证，界面与接口一律脱敏。</p>
   <p class="hint" id="soloHint" style="display:none;color:var(--warn)"><b>独资类主体（一人有限责任公司/个人独资企业/个体工商户）：设立时默认仅操作员+监事。</b>老板兼股东/董事以操作员身份承载；后续有人投资入股，登录后经决议新增股东身份。监事依法可不设（删除监事行即可）。</p>
@@ -226,6 +236,9 @@
   <div id="setupMsg" class="msg"></div>
 </div>`;
   while (host.firstChild) document.body.appendChild(host.firstChild);
+  // 2.3.0 全国31省级行政区（与税务地区库同源）；默认河南省
+  const PROVS = ['北京市','天津市','河北省','山西省','内蒙古自治区','辽宁省','吉林省','黑龙江省','上海市','江苏省','浙江省','安徽省','福建省','江西省','山东省','河南省','湖北省','湖南省','广东省','广西壮族自治区','海南省','重庆市','四川省','贵州省','云南省','西藏自治区','陕西省','甘肃省','青海省','宁夏回族自治区','新疆维吾尔自治区'];
+  document.getElementById('coProv').innerHTML = PROVS.map(p => `<option${p === '河南省' ? ' selected' : ''}>${p}</option>`).join('');
   // ecCan 用 select 承载布尔：读取时转换
   const ecCanEl = document.getElementById('ecCan');
   Object.defineProperty(ecCanEl, 'checked', { get: () => ecCanEl.value === '1' });

@@ -45,12 +45,12 @@ public class ApplyCtx
 
     public void Impact(string s) => Impacts.Add(s);
 
-    public async Task Todo(string kind, string title, JsonNode detail, string? assignee = null, string? idSuffix = null)
+    public async Task Todo(string kind, string title, JsonNode detail, string? assignee = null, string? idSuffix = null, DateOnly? dueAt = null)
     {
         var id = $"TD-{kind}-{idSuffix ?? Eid}";
-        await ExecJ("INSERT INTO proj.todos(todo_id,kind,title,detail,assignee,created_at,source_event_id) VALUES(@id,@k,@t,@d,@a,@at,@e) ON CONFLICT DO NOTHING",
+        await ExecJ("INSERT INTO proj.todos(todo_id,kind,title,detail,assignee,created_at,due_at,source_event_id) VALUES(@id,@k,@t,@d,@a,@at,@du,@e) ON CONFLICT DO NOTHING",
             new[] { ("d", detail) },
-            ("id", id), ("k", kind), ("t", title), ("a", (object?)assignee ?? DBNull.Value), ("at", Evt.OccurredAt.UtcDateTime), ("e", Evt.EventId));
+            ("id", id), ("k", kind), ("t", title), ("a", (object?)assignee ?? DBNull.Value), ("at", Evt.OccurredAt.UtcDateTime), ("du", (object?)dueAt ?? DBNull.Value), ("e", Evt.EventId));
         Impact($"待办：{title}");
     }
 
@@ -308,6 +308,9 @@ public static partial class Projection
             case "OpSecretChanged": await OpSecretChanged(c); break;
             case "ResetInvited": await ResetInvited(c); break;
             case "ResolutionComment": await ResolutionComment(c); break;
+            case "CompanyTaxProfileSet": await CompanyTaxProfileSet(c); break;
+            case "ComplianceCalendarRun": await ComplianceCalendarRun(c); break;
+            case "VatGeneralDeclared": await VatGeneralDeclared(c); break;
             default: throw new InvalidOperationException($"未知事件类型 {c.Evt.Type}");
         }
 

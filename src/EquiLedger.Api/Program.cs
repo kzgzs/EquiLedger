@@ -32,6 +32,7 @@ for (var i = 0; ; i++)
     }
 }
 await LegalSeed.EnsureAsync(db);
+await TaxRegionSeed.EnsureAsync(db);
 
 builder.Services.AddSingleton(db);
 builder.Services.AddSingleton(store);

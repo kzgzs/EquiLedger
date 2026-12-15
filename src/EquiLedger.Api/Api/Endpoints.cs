@@ -989,12 +989,27 @@ public static class Endpoints
             var surPol = await conn.Rows("SELECT params,version FROM proj.tax_policies WHERE kind='Surcharge' AND status='Active' ORDER BY version DESC LIMIT 1");
             decimal Rate(List<Dictionary<string, object?>> r, decimal def) => r.Count > 0 && Pg.J(r[0]["params"])["rate"] is JsonValue jv3 && jv3.TryGetValue(out decimal x3) ? x3 : def;
             var citRate = Rate(citPol, 0.25m); var surRate = Rate(surPol, 0.12m);
-            var polRef = $"税率依据：CIT {(citPol.Count > 0 ? "政策v" + citPol[0]["version"] : "标准默认25%")}、附加 {(surPol.Count > 0 ? "政策v" + surPol[0]["version"] : "默认12%")}";
+            var polRef = $"税率依据：CIT {(citPol.Count > 0 ? "政策v" + citPol[0]["version"] : "标准默认25%")}、附加 {(surPol.Count > 0 ? "政策v" + surPol[0]["version"] : "地区引擎：城建税三档+教育3%+地方教育2%")}";
+            // 2.3.0 附加税费地区引擎：按营业执照所在地三档＋六税两费减半；政策管道 Surcharge 生效版本可整体覆盖
+            var coRow = (await conn.Rows("SELECT company_type,vat_taxpayer_type,region_zone FROM proj.company WHERE id=1")).FirstOrDefault();
+            var zone = coRow is null ? "Urban" : Pg.S(coRow["region_zone"]);
+            var vatType = coRow is null ? "SmallScale" : Pg.S(coRow["vat_taxpayer_type"]);
+            var half = vatType == "SmallScale" || (coRow != null && Guard.SoloTypes.Contains(Pg.S(coRow["company_type"])));
+            var atEnd = DateOnly.Parse(period + "-01").AddMonths(1).AddDays(-1);
+            var surCalc = Engine.TaxCalc.Surcharges(vat, zone, half, atEnd);
+            var surPayable = surPol.Count > 0 ? Math.Round(vat * surRate, 2) : surCalc.Amount;
+            var creditRow = await conn.Rows("SELECT amount FROM proj.vat_credit_carryforward WHERE period=@p", ("p", period));
             return Results.Json(new
             {
                 period,
-                vat = new { output, input, payable = vat },
-                surcharge = new { @base = vat, rate = surRate, payable = Math.Round(vat * surRate, 2) },
+                vat = new { output, input, payable = vat, vatType, endingCredit = creditRow.Count > 0 ? Pg.D(creditRow[0]["amount"]) : 0m },
+                surcharge = new
+                {
+                    @base = vat, zone, zoneName = Engine.TaxRegionSeed.ZoneName(zone), half,
+                    rate = surPol.Count > 0 ? surRate : (decimal?)null, payable = surPayable,
+                    policyOverride = surPol.Count > 0,
+                    rows = surCalc.Rows.Select(r => new { r.Step, r.Formula, r.Value, r.Policy }).ToArray()
+                },
                 cit = new
                 {
                     profit = dd.YtdProfit, rate = citRate,
@@ -1010,6 +1025,68 @@ public static class Endpoints
                 },
                 iit = new { payable = iit }
             });
+        });
+        app.MapGet("/api/tax-profile", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var r = (await conn.Rows("SELECT name,company_type,region_province,region_city,region_zone,vat_taxpayer_type,vat_period,invoice_quota,established_date,contribution_deadline,accounting_standard,registration_liaison,dormant_until FROM proj.company WHERE id=1")).FirstOrDefault();
+            if (r is null) return Results.Json(new { founded = false });
+            var d = new Dictionary<string, object?>(r)
+            {
+                ["zoneName"] = Engine.TaxRegionSeed.ZoneName(Pg.S(r["region_zone"])),
+                ["urbanRate"] = Engine.TaxRegionSeed.ZoneRate(Pg.S(r["region_zone"])),
+                ["vatTypeName"] = Pg.S(r["vat_taxpayer_type"]) == "General" ? "一般纳税人" : "小规模纳税人",
+                ["vatPeriodName"] = Pg.S(r["vat_period"]) == "Quarter" ? "按季（起征点30万）" : "按月（起征点10万）",
+                ["policyRef"] = Engine.TaxRegionSeed.DefaultPolicyRef
+            };
+            return Results.Json(d);
+        });
+        app.MapGet("/api/vat-credit-refund", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var period = req.Query["period"].ToString();
+            if (string.IsNullOrEmpty(period)) period = DateTimeOffset.UtcNow.ToString("yyyy-MM");
+            var industry = req.Query["industry"].ToString(); if (industry == "") industry = "Other";
+            var grade = req.Query["grade"].ToString(); if (grade == "") grade = "B";
+            var six = req.Query["sixMonths"].ToString() == "1";
+            decimal.TryParse(req.Query["baseCredit"].ToString(), out var baseCredit);
+            var cur = await conn.Rows("SELECT amount FROM proj.vat_credit_carryforward WHERE period=@p", ("p", period));
+            var ending = cur.Count > 0 ? Pg.D(cur[0]["amount"]) : 0m;
+            var increment = Math.Max(0, ending - baseCredit);
+            var est = Engine.TaxCalc.RetainedCreditEstimate(industry, increment, six, grade);
+            return Results.Json(new
+            {
+                period, endingCredit = ending, baseCredit, increment, industry, grade, sixMonthsContinuous = six,
+                refundable = est.Amount,
+                rows = est.Rows.Select(r => new { r.Step, r.Formula, r.Value, r.Policy }).ToArray(),
+                note = "测算口径：增量留抵＝本期期末留抵−2019年3月底留抵（baseCredit 填列）；制造业等4行业按月全额、房地产60%、其他连续6个月且第6个月≥50万按60%/30%分段；须纳税信用A/B级且36个月无骗退虚开偷税记录。申请走决议＋税务机关办理，系统只测算与留痕。"
+            });
+        });
+        app.MapGet("/api/tax-regions", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT region_code,capital_city,policy_ref FROM proj.tax_region_rates ORDER BY region_code")));
+        });
+        app.MapGet("/api/compliance-calendar", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var r = (await conn.Rows("SELECT company_type,vat_taxpayer_type,established_date,contribution_deadline,dormant_until FROM proj.company WHERE id=1")).FirstOrDefault();
+            if (r is null) return Results.Json(new { founded = false, items = Array.Empty<object>() });
+            DateOnly? Dt(object? o) => o is DateTime dt ? DateOnly.FromDateTime(dt) : null;
+            var bo = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.compliance_filings WHERE kind='BeneficialOwner'")) > 0 ? "Filed" : "Unknown";
+            var snap = new Engine.ComplianceCalendar.CompanySnapshot(Pg.S(r["company_type"]), Pg.S(r["vat_taxpayer_type"]), Dt(r["established_date"]), Dt(r["contribution_deadline"]), bo, Dt(r["dormant_until"]));
+            var at = DateOnly.FromDateTime(DateTime.UtcNow);
+            var items = Engine.ComplianceCalendar.Items(at, snap).Select(i => new { i.Kind, i.Title, due = i.Due.ToString("yyyy-MM-dd"), i.Basis, i.Level, overdue = i.Due < at }).ToArray();
+            var todos = JRows(await conn.Rows("SELECT todo_id,kind,title,detail,status,due_at FROM proj.todos WHERE kind IN ('TaxFiling','MonthlyFiling','InputApportionSettle','AnnualReport','BizIncomeSettle','IitAnnualSettle','CitAnnualSettle','SiBaseAdjust','DisabilityFund','ContributionDeadline','ContributionTransition','BeneficialOwner','PolicyCliff','LocalSurchargeWatch','DormancyExpiry') ORDER BY due_at NULLS LAST"));
+            return Results.Json(new { founded = true, at = at.ToString("yyyy-MM-dd"), items, todos });
         });
         app.MapGet("/api/donations", async (HttpRequest req) =>
         {

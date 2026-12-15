@@ -37,6 +37,7 @@ public class Fixture : IAsyncLifetime
         Db = new Db(appCs, ownerCs, initSql);
         await Db.InitAsync();
         await LegalSeed.EnsureAsync(Db);
+        await TaxRegionSeed.EnsureAsync(Db);
         Store = new EventStore(Db);
         Verifier = new Verifier(Db, Store);
     }
@@ -110,7 +111,7 @@ public class Fixture : IAsyncLifetime
         }, Ev("会议纪要+签名"));
     }
 
-    public async Task Found(string companyType = "有限责任公司", decimal regCap = 1_000_000m, JsonObject[]? extraRules = null)
+    public async Task Found(string companyType = "有限责任公司", decimal regCap = 1_000_000m, JsonObject[]? extraRules = null, JsonObject? companyExtra = null)
     {
         var rules = new JsonArray(
             new JsonObject { ["kind"] = "Charter.Voting", ["params"] = new JsonObject { ["basis"] = "Subscribed", ["threshold"] = 0.5 } },
@@ -118,9 +119,11 @@ public class Fixture : IAsyncLifetime
             new JsonObject { ["kind"] = "Charter.Dividend", ["params"] = new JsonObject { ["payoutRatio"] = 1.0, ["forceMinRatio"] = 0.6 } },
             new JsonObject { ["kind"] = "RoutineAuth", ["params"] = new JsonObject { ["singleLimit"] = 5000, ["monthlyCap"] = 20000, ["categories"] = new JsonArray("Expense") } });
         if (extraRules != null) foreach (var r in extraRules) rules.Add(r);
+        var coObj = new JsonObject { ["name"] = "测试合伙公司", ["type"] = companyType, ["registeredCapital"] = regCap, ["industryTags"] = new JsonArray("软件") };
+        if (companyExtra != null) foreach (var kv in companyExtra) coObj[kv.Key] = kv.Value?.DeepClone();
         await Submit("CompanyFounded", "founder", null, new JsonObject
         {
-            ["company"] = new JsonObject { ["name"] = "测试合伙公司", ["type"] = companyType, ["registeredCapital"] = regCap, ["industryTags"] = new JsonArray("软件") },
+            ["company"] = coObj,
             ["accounts"] = new JsonArray(
                 new JsonObject { ["username"] = "op", ["displayName"] = "操作员", ["role"] = "Operator", ["password"] = "Op#12345", ["realName"] = "操建国", ["idNumber"] = "110101198001011234" },
                 new JsonObject { ["username"] = "alice", ["displayName"] = "股东甲", ["role"] = "Shareholder", ["partyId"] = "alice", ["password"] = "A#12345", ["subscribed"] = 600000, ["realName"] = "爱丽丝", ["idNumber"] = "110101198501012345" },
@@ -184,5 +187,10 @@ public class Fixture : IAsyncLifetime
     {
         await using var conn = Db.App();
         return await conn.Rows(sql);
+    }
+    public async Task Exec(string sql)
+    {
+        await using var conn = Db.App();
+        await conn.Exec(sql);
     }
 }
