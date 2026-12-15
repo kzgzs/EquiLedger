@@ -29,7 +29,8 @@ public static class Guard
         "SealActivated", "SealRevoked", "SealStamped",
         "PurchaseApproved", "PurchasePaymentApproved", "LoanReceived", "LoanRepaid", "TaxReturnFiled",
         "EmployeeShareSubscription", "EmployeeShareGranted", "ReportClosed",
-        "EsopGranted", "EsopExercised", "EsopExited", "VirtualDividendDeclared"
+        "EsopGranted", "EsopExercised", "EsopExited", "VirtualDividendDeclared",
+        "CapitalCallIssued", "CapitalCallForfeited", "EquityModeSet"
     };
     private static readonly HashSet<string> RoutineOrResolution = new()
     {
@@ -39,6 +40,7 @@ public static class Guard
     public static readonly HashSet<string> CriticalOps = new()
     {
         "ShareSubscription", "ShareTransfer", "ShareExit", "ShareholderDeceased", "DividendPaid",
+        "CapitalCallForfeited", "EquityModeSet",
         "RuleActivated", "CorrectionRecorded", "ModuleSwitchChanged", "AccountAdded", "AccountStatusChanged",
         "OperatorHandover", "PayrollPaid", "PurchasePaid", "LoanReceived", "LoanRepaid",
         "IpCapitalized", "IpDisposed", "EsopGranted", "EsopExited", "VirtualDividendPaid",
@@ -69,7 +71,9 @@ public static class Guard
         "DeviceRegistered", "ScanPacketCreated", "ScanAccepted", "ScanQuarantined", "ScanReviewResolved",
         "QualityInspected", "LogisticsScanned", "SalesScanned",
         "BizRecorded", "BizStatusChanged",
-        "CompanyTaxProfileSet", "ComplianceCalendarRun", "VatGeneralDeclared"
+        "CompanyTaxProfileSet", "ComplianceCalendarRun", "VatGeneralDeclared",
+        "InvoiceRegistered", "InvoiceVerified", "InvoiceUsageConfirmed", "InvoiceRedFlushed", "InvoiceRedConfirmed",
+        "ComplianceFiled", "CompanyDormant", "CompanyResume", "ContractTemplateSaved"
     };
     private static readonly Dictionary<string, string> RoutineCategory = new()
     {
@@ -88,6 +92,9 @@ public static class Guard
         ["ShareTransfer"] = new[] { "ShareTransfer" },
         ["ShareExit"] = new[] { "ShareExit" },
         ["DividendApproved"] = new[] { "Dividend" },
+        ["CapitalCallIssued"] = new[] { "CapitalCall" },
+        ["CapitalCallForfeited"] = new[] { "CapitalForfeiture" },
+        ["EquityModeSet"] = new[] { "CharterAmend" },
         ["BonusGranted"] = new[] { "Bonus" },
         ["ModuleSwitchChanged"] = new[] { "ModuleSwitch" },
         ["InvestmentReceived"] = new[] { "Financing", "CapitalIncrease" },
@@ -622,6 +629,105 @@ public static class Guard
                 if (Pg.S(await conn.Scalar("SELECT vat_taxpayer_type FROM proj.company WHERE id=1")) != "General")
                     throw new GuardException("BadParams", "仅一般纳税人可结算销项进项留抵；小规模走月度销售额口径");
                 break;
+            case "InvoiceRegistered":
+                {
+                    if (Ps("direction") is not ("Output" or "Input")) throw new GuardException("BadParams", "发票方向须为 Output（销项）/Input（进项）");
+                    if (Ps("invoiceNo") == "") throw new GuardException("BadParams", "发票号码必填");
+                    if (Pd("amount") < 0 || Pd("taxAmount") < 0) throw new GuardException("BadParams", "金额与税额不能为负（红冲走 InvoiceRedFlushed）");
+                    var rate = Pd("taxRate");
+                    if (rate < 0 || rate > 0.13m) throw new GuardException("BadParams", "税率须在 0–13% 之间");
+                    if (rate > 0 && Math.Abs(Pd("taxAmount") - Pd("amount") * rate) > 0.02m) throw new GuardException("BadParams", "税额与金额×税率不符（差超2分）");
+                    if (!DateOnly.TryParse(Ps("issuedOn"), out _)) throw new GuardException("BadParams", "开票日期必填 YYYY-MM-DD");
+                    if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.invoices WHERE invoice_no=@n", ("n", Ps("invoiceNo")))) > 0)
+                        throw new GuardException("Duplicate", "发票号码已登记，重复录入拦截");
+                    break;
+                }
+            case "InvoiceVerified":
+                {
+                    if (Ps("verifyStatus") is not ("Verified" or "Failed")) throw new GuardException("BadParams", "验真结论须为 Verified/Failed");
+                    if (Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.invoices WHERE invoice_id=@i", ("i", Ps("invoiceId")))) == 0)
+                        throw new GuardException("NoInvoice", "发票不存在");
+                    break;
+                }
+            case "InvoiceUsageConfirmed":
+                {
+                    var iv = await conn.Rows("SELECT direction,status FROM proj.invoices WHERE invoice_id=@i", ("i", Ps("invoiceId")));
+                    if (iv.Count == 0) throw new GuardException("NoInvoice", "发票不存在");
+                    if (Pg.S(iv[0]["direction"]) != "Input") throw new GuardException("BadParams", "仅进项发票可做用途确认");
+                    if (Pg.S(iv[0]["status"]) is "RedFlushed" or "TransferredOut") throw new GuardException("BadStatus", "已红冲/已转出发票不得确认用途");
+                    if (Pg.S(await conn.Scalar("SELECT vat_taxpayer_type FROM proj.company WHERE id=1")) != "General")
+                        throw new GuardException("BadParams", "小规模纳税人无抵扣勾选，用途确认仅一般纳税人");
+                    break;
+                }
+            case "InvoiceRedFlushed":
+                {
+                    var bl = await conn.Rows("SELECT invoice_no,status FROM proj.invoices WHERE invoice_id=@i", ("i", Ps("blueId")));
+                    if (bl.Count == 0) throw new GuardException("NoInvoice", "原蓝票不存在");
+                    if (Pg.S(bl[0]["status"]) == "RedFlushed") throw new GuardException("BadStatus", "该蓝票已红冲，不得重复");
+                    if (Ps("redInvoiceNo") == "" || Ps("redInvoiceNo") == Pg.S(bl[0]["invoice_no"])) throw new GuardException("BadParams", "红字发票号码必填且不得与原票同号");
+                    if (Ps("reason") == "") throw new GuardException("BadParams", "红冲原因必填（销货退回/开票有误/服务中止/销售折让）");
+                    break;
+                }
+            case "InvoiceRedConfirmed":
+                {
+                    var rd = await conn.Rows("SELECT confirm_status,confirm_deadline FROM proj.invoices WHERE invoice_id=@i", ("i", Ps("blueId") + "-R"));
+                    if (rd.Count == 0) throw new GuardException("NoInvoice", "红字票不存在");
+                    if (Pg.S(rd[0]["confirm_status"]) != "WaitingConfirm") throw new GuardException("BadStatus", "仅待确认状态可录入确认单编号");
+                    if (rd[0]["confirm_deadline"] != DBNull.Value && Convert.ToDateTime(rd[0]["confirm_deadline"]) < DateTime.UtcNow)
+                        throw new GuardException("Expired", "红字确认单超72小时未确认已自动撤销，须重新发起红冲");
+                    if (Ps("confirmNo") == "") throw new GuardException("BadParams", "确认单编号必填");
+                    break;
+                }
+            case "ComplianceFiled":
+                if (Ps("kind") is not ("AnnualReport" or "BeneficialOwner" or "Publicity" or "TaxRegistration" or "SocialInsurance" or "ForeignInvestReport" or "Dormancy"))
+                    throw new GuardException("BadParams", "备案类别须为：年报/受益所有人/公示/税务登记/社保/外商投资报告/歇业");
+                break;
+            case "CapitalCallIssued":
+                {
+                    if (Pd("amount") <= 0) throw new GuardException("BadParams", "催缴金额须为正");
+                    if (Pd("graceDays") < 60) throw new GuardException("GraceTooShort", "催缴宽限期不得少于60日（公司法第五十二条）");
+                    var cp = await conn.Rows("SELECT subscribed,paid_in FROM proj.cap_positions WHERE cap_version=(SELECT MAX(version) FROM proj.cap_versions) AND party_id=@p", ("p", Ps("partyId")));
+                    if (cp.Count == 0 || Pg.D(cp[0]["subscribed"]) <= Pg.D(cp[0]["paid_in"]))
+                        throw new GuardException("BadParams", "催缴对象须为存在未缴出资的股东");
+                    break;
+                }
+            case "CapitalCallForfeited":
+                {
+                    var cc = await conn.Rows("SELECT status,grace_deadline FROM proj.capital_calls WHERE call_id=@i", ("i", Ps("callId")));
+                    if (cc.Count == 0) throw new GuardException("NoCall", "催缴书不存在");
+                    if (Pg.S(cc[0]["status"]) != "Called") throw new GuardException("BadStatus", "仅催缴中状态可决议失权");
+                    if (DateOnly.FromDateTime(DateTime.UtcNow) <= Pg.Date(cc[0]["grace_deadline"]))
+                        throw new GuardException("GraceNotEnded", "宽限期未届满不得失权（公司法第五十二条）");
+                    break;
+                }
+            case "CompanyDormant":
+                {
+                    if (!DateOnly.TryParse(Ps("dormantUntil"), out var du)) throw new GuardException("BadParams", "歇业截止日必填 YYYY-MM-DD");
+                    if (du > DateOnly.FromDateTime(DateTime.UtcNow).AddYears(3)) throw new GuardException("BadParams", "歇业单次不得超过3年（市场主体登记管理条例实施细则）");
+                    break;
+                }
+            case "CompanyResume": break;
+            case "ContractTemplateSaved":
+                {
+                    if (Ps("category") is not ("Labor" or "Service" or "Sales" or "Purchase" or "Lease" or "NDA" or "Custom"))
+                        throw new GuardException("BadParams", "模板类别须为：劳动合同/劳务协议/销售/采购/租赁/保密/自定义");
+                    if (Ps("body") == "") throw new GuardException("BadParams", "模板正文必填");
+                    if (Ps("category") == "Labor" && (!Ps("body").Contains("社会保险") || !Ps("body").Contains("劳动报酬") || !Ps("body").Contains("合同期限")))
+                        throw new GuardException("InvalidClause", "劳动合同模板缺必备条款：合同期限/劳动报酬/社会保险（劳动合同法第十七条）");
+                    break;
+                }
+            case "EquityModeSet":
+                {
+                    if (Ps("mode") is not ("Percent" or "Absolute")) throw new GuardException("BadParams", "股权计量模式须为 Percent（百分比）/Absolute（绝对值）");
+                    if (Ps("mode") == "Absolute")
+                    {
+                        var map = p["absolute"] as JsonObject;
+                        if (map == null || map.Count == 0) throw new GuardException("BadParams", "绝对值模式须附各股东分红金额表");
+                        foreach (var kv in map) if (kv.Value is not JsonValue jv || !jv.TryGetValue(out decimal dv) || dv < 0)
+                            throw new GuardException("BadParams", "绝对值金额须为非负数字");
+                    }
+                    break;
+                }
             case "TaxPolicyFetched":
                 if (Ps("kind") is not ("CIT" or "Surcharge")) throw new GuardException("BadParams", "政策类别须为 CIT（企业所得税）/Surcharge（附加税费）");
                 if (Ps("title") == "" || Ps("sourceUrl") == "") throw new GuardException("BadParams", "政策标题与原文链接必填（抓取留痕）");
@@ -1262,6 +1368,12 @@ public static class Guard
         if ((type.Contains("投资") || type.Contains("入股") || p["category"]?.GetValue<string>() == "融资类") &&
             (text.Contains("保本") || text.Contains("保收益") || text.Contains("固定回报") || text.Contains("承诺回购保")))
             throw new GuardException("IllegalFundraising", "保本保收益/固定回报条款涉嫌非法集资，守卫直接拦截");
+        // 背靠背条款：法释〔2024〕11号——大型企业与中小企业约定以第三方付款为付款前提的条款无效
+        var btb = clauses.FirstOrDefault(x => x?["kind"]?.GetValue<string>() == "BackToBack");
+        if (btb != null && btb["smeCounterparty"]?.GetValue<bool>() == true)
+            throw new GuardException("InvalidClause", "大型企业对中小企业的“背靠背”付款条款无效（法释〔2024〕11号），拒绝录入");
+        if (text.Contains("背靠背") && btb == null)
+            throw new GuardException("BadParams", "含“背靠背”表述须以结构化条款录入并声明相对方是否中小企业（smeCounterparty）");
     }
 
     private static async Task ModuleGuard(NpgsqlConnection conn, EventStore.Draft d)

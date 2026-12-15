@@ -144,6 +144,29 @@ public static class Propagation
                 ["suspended"] = p.Status == "Deceased"
             });
         }
+        // 股权双模式：章程决议规定按百分比（默认）或绝对值金额分红；绝对值合计超池则回退比例稿并提示修章
+        var emRows = await c.Rows("SELECT equity_mode, equity_absolute FROM proj.company LIMIT 1");
+        if (emRows.Count > 0 && Pg.S(emRows[0]["equity_mode"]) == "Absolute")
+        {
+            var map = Pg.J(emRows[0]["equity_absolute"]) as JsonObject ?? new JsonObject();
+            if (map.Count > 0)
+            {
+                var absAllocs = new JsonArray(); decimal absSum = 0;
+                foreach (var p in payers)
+                {
+                    var g = map[p.PartyId] is JsonValue gv && gv.TryGetValue(out decimal ga) ? R2(ga) : 0m;
+                    absSum += g;
+                    absAllocs.Add(new JsonObject
+                    {
+                        ["partyId"] = p.PartyId, ["paidIn"] = p.PaidIn,
+                        ["ratio"] = Math.Round(p.PaidIn / totalPaid, 6), ["gross"] = g,
+                        ["mode"] = "Absolute", ["suspended"] = p.Status == "Deceased"
+                    });
+                }
+                if (absSum <= pool) allocs = absAllocs;
+                else await c.Todo("CharterFix", $"章程绝对值分红合计 {absSum} 超过可分配池 {pool}，本稿回退按实缴比例；请修正章程决议", new JsonObject { ["absSum"] = absSum, ["pool"] = pool }, idSuffix: $"{year}-abs");
+            }
+        }
         // 旧候选稿标注失效，新候选稿自动生成（人工只能发起修改规则的决议，不能改结果数字）
         await c.Exec("UPDATE proj.dividend_plans SET status='Superseded' WHERE status='Candidate' AND fiscal_year=@y", ("y", year));
         await c.ExecJ(@"INSERT INTO proj.dividend_plans(plan_id,fiscal_year,distributable,reserve_extracted,allocations,status,source_event_id)

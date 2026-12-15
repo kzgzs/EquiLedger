@@ -311,6 +311,18 @@ public static partial class Projection
             case "CompanyTaxProfileSet": await CompanyTaxProfileSet(c); break;
             case "ComplianceCalendarRun": await ComplianceCalendarRun(c); break;
             case "VatGeneralDeclared": await VatGeneralDeclared(c); break;
+            case "InvoiceRegistered": await InvoiceRegistered(c); break;
+            case "InvoiceVerified": await InvoiceVerified(c); break;
+            case "InvoiceUsageConfirmed": await InvoiceUsageConfirmed(c); break;
+            case "InvoiceRedFlushed": await InvoiceRedFlushed(c); break;
+            case "InvoiceRedConfirmed": await InvoiceRedConfirmed(c); break;
+            case "ComplianceFiled": await ComplianceFiled(c); break;
+            case "CapitalCallIssued": await CapitalCallIssued(c); break;
+            case "CapitalCallForfeited": await CapitalCallForfeited(c); break;
+            case "CompanyDormant": await CompanyDormant(c); break;
+            case "CompanyResume": await CompanyResume(c); break;
+            case "ContractTemplateSaved": await ContractTemplateSaved(c); break;
+            case "EquityModeSet": await EquityModeSet(c); break;
             default: throw new InvalidOperationException($"未知事件类型 {c.Evt.Type}");
         }
 

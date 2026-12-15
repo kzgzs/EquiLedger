@@ -32,7 +32,8 @@ public class Verifier
         "devices", "scan_packets", "scan_reviews", "piece_records", "quality_records", "logistics_scans",
         "handovers", "emergency_cases", "archives", "form_templates",
         "seals", "seal_usages", "sign_records", "passkey_credentials", "signed_docs",
-        "vat_credit_carryforward", "tax_region_rates", "revenue_gross"
+        "vat_credit_carryforward", "tax_region_rates", "revenue_gross",
+        "invoices", "dilution_impacts", "capital_calls", "contract_templates", "compliance_filings"
     };
     // 邀请令牌/会话/账号/设备密钥为运营态：临时库重放会生成但不参与比对（正式库亦不清空）
 

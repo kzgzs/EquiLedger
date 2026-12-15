@@ -155,7 +155,9 @@ public static partial class Projection
     private static async Task InsertRule(ApplyCtx c, string ruleId, string kind, string? subject, JsonObject parameters, DateTimeOffset effectiveFrom, string resolutionNo)
     {
         var ver = Convert.ToInt32(await c.Scalar("SELECT COALESCE(MAX(version),0)+1 FROM proj.rule_versions WHERE rule_id=@r", ("r", ruleId)));
-        await c.Exec("UPDATE proj.rule_versions SET status='Superseded' WHERE rule_id=@r AND status='Active'", ("r", ruleId));
+        // 同 ruleId 按适用对象（subject）分别版本化：张三的薪酬规则不应被李四的新版本置旧
+        await c.Exec("UPDATE proj.rule_versions SET status='Superseded' WHERE rule_id=@r AND status='Active' AND subject IS NOT DISTINCT FROM @s",
+            ("r", ruleId), ("s", (object?)subject ?? DBNull.Value));
         await c.ExecJ(@"INSERT INTO proj.rule_versions(rule_id,version,kind,subject,params,effective_from,resolution_no,source_event_id)
             VALUES(@r,@v,@k,@s,@p,@f,@rn,@e)",
             new[] { ("p", (JsonNode?)parameters) },
@@ -312,13 +314,15 @@ public static partial class Projection
     private static async Task ContractSigned(ApplyCtx c)
     {
         DateOnly? expires = c.P["expiresOn"] is JsonValue ev && DateOnly.TryParse(ev.GetValue<string>(), out var d) ? d : null;
-        await c.ExecJ(@"INSERT INTO proj.contracts(contract_id,category,contract_type,parties,secrecy,doc_hash,clause_rule_ids,status,signed_at,expires_on,supplement_of,source_event_id)
-            VALUES(@id,@cat,@ct,@pa,@se,@dh,'[]','Signed',@sa,@ex,@so,@e)",
+        await c.ExecJ(@"INSERT INTO proj.contracts(contract_id,category,contract_type,parties,secrecy,doc_hash,clause_rule_ids,status,signed_at,expires_on,supplement_of,template_id,template_version,source_event_id)
+            VALUES(@id,@cat,@ct,@pa,@se,@dh,'[]','Signed',@sa,@ex,@so,@tid,@tver,@e)",
             new[] { ("pa", c.P["parties"] ?? new JsonArray()) },
             ("id", c.Ps("contractId")), ("cat", c.Ps("category")), ("ct", c.Ps("contractType")),
             ("se", c.Ps("secrecy")), ("dh", c.Ps("docHash")), ("sa", c.Evt.OccurredAt.UtcDateTime),
             ("ex", (object?)expires ?? DBNull.Value),
-            ("so", (object?)c.P["supplementOf"]?.GetValue<string>() ?? DBNull.Value), ("e", c.Evt.EventId));
+            ("so", (object?)c.P["supplementOf"]?.GetValue<string>() ?? DBNull.Value),
+            ("tid", (object?)c.P["templateId"]?.GetValue<string>() ?? DBNull.Value),
+            ("tver", c.P["templateVersion"] is JsonValue tv && tv.TryGetValue(out int tvi) ? tvi : 0), ("e", c.Evt.EventId));
         if (c.P["supplementOf"] is JsonValue so)
             await c.Exec("UPDATE proj.contracts SET status='Superseded' WHERE contract_id=@c", ("c", so.GetValue<string>()));
         // 2.1.0 续签：新合同入链同时把被续签合同标记 Renewed（原文本保留）
@@ -402,6 +406,7 @@ public static partial class Projection
         var partyId = c.Ps("partyId");
         await c.EnsureParty(partyId, c.P["partyName"]?.GetValue<string>() ?? partyId);
         var cap = await c.CurrentCap();
+        var before = cap.Select(p => new ApplyCtx.Pos { PartyId = p.PartyId, Subscribed = p.Subscribed, PaidIn = p.PaidIn, Status = p.Status }).ToList();
         // 两种入股口径：① 直接认缴额 subscribed；② 目标持股比例 targetRatio（自动换算新增注册资本，溢价另走实缴 premium）
         var sub = c.Pd("subscribed");
         var mode = "认缴额";
@@ -418,6 +423,7 @@ public static partial class Projection
         if (exist != null) exist.Subscribed += sub;
         else cap.Add(new ApplyCtx.Pos { PartyId = partyId, Subscribed = sub });
         await c.SaveCap(cap);
+        await RecordDilution(c, before, cap);
         await c.Todo("BusinessRegistry", "工商变更待办：认缴出资登记", new JsonObject { ["partyId"] = partyId, ["subscribed"] = sub });
         c.Impact($"增资认缴 {sub}（{partyId}，{mode}）；如为溢价增资，实缴时溢价部分自动计入资本公积（归全体股东共享，不缴企业所得税）");
     }
@@ -431,6 +437,7 @@ public static partial class Projection
         var pos = cap.First(p => p.PartyId == partyId);
         pos.PaidIn += amount;
         await c.SaveCap(cap);
+        await c.Exec("UPDATE proj.capital_calls SET status='Paid' WHERE party_id=@p AND status='Called' AND amount<=@a", ("p", partyId), ("a", pos.PaidIn));
         await c.Ledger(c.Period, "Bank", amount + premium, 0, $"实缴到账 {partyId}" + (premium > 0 ? $"（含溢价 {premium}）" : ""));
         await c.Ledger(c.Period, "PaidInCapital", 0, amount, $"实缴到账 {partyId}");
         if (premium > 0)
@@ -688,7 +695,10 @@ public static partial class Projection
     {
         var period = c.Ps("period");
         var output = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(amount),0) FROM proj.calc_results WHERE kind='VAT-output' AND subject=@p", ("p", period)));
-        var input = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(debit),0) FROM proj.ledger WHERE account='TaxPayable' AND period=@p AND memo LIKE '采购进项税%'", ("p", period)));
+        var invInput = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(tax_amount),0) FROM proj.invoices WHERE direction='Input' AND period=@p AND use_confirmed=TRUE AND status NOT IN ('RedFlushed','TransferredOut')", ("p", period)));
+        var estInput = Convert.ToDecimal(await c.Scalar("SELECT COALESCE(SUM(debit),0) FROM proj.ledger WHERE account='TaxPayable' AND period=@p AND memo LIKE '采购进项税%'", ("p", period)));
+        var input = invInput > 0 ? invInput : estInput;
+        var inputNote = invInput > 0 ? "已用途确认发票" : "采购暂估（无已确认发票）";
         var prevPeriod = DateOnly.Parse(period + "-01").AddMonths(-1).ToString("yyyy-MM");
         var priorRow = await c.Rows("SELECT amount FROM proj.vat_credit_carryforward WHERE period=@p", ("p", prevPeriod));
         var prior = priorRow.Count > 0 ? Pg.D(priorRow[0]["amount"]) : 0m;
@@ -697,7 +707,7 @@ public static partial class Projection
             ("p", period), ("a", res.EndingCredit), ("e", c.Evt.EventId));
         await c.Calc("VAT-general", period, res.Calc);
         await c.Todo("TaxFiling", $"一般纳税人增值税结算（{period}）：应纳 {res.Payable} 元、期末留抵 {res.EndingCredit} 元", new JsonObject { ["period"] = period, ["payable"] = res.Payable, ["credit"] = res.EndingCredit }, idSuffix: "gen-" + period);
-        c.Impact($"一般纳税人 {period} 结算：销项 {output} − 进项 {input}（暂估，发票用途确认闸接入后以已确认发票为准）− 上期留抵 {prior} → 应纳 {res.Payable}、留抵 {res.EndingCredit}");
+        c.Impact($"一般纳税人 {period} 结算：销项 {output} − 进项 {input}（{inputNote}）− 上期留抵 {prior} → 应纳 {res.Payable}、留抵 {res.EndingCredit}");
     }
 
     private static async Task ExpenseRecorded(ApplyCtx c)
@@ -840,17 +850,21 @@ public static partial class Projection
         await c.EnsureParty(c.Ps("partyId"), c.Ps("name"));
         var isSh = Convert.ToInt64(await c.Scalar("SELECT COUNT(*) FROM proj.cap_positions cp JOIN proj.cap_versions cv ON cp.cap_version=cv.version WHERE cp.party_id=@p AND cp.status='Normal' AND cv.version=(SELECT MAX(version) FROM proj.cap_versions)", ("p", c.Ps("partyId")))) > 0;
         // 员工档案：除结构化字段外的资料（性别/年龄/部门/技能/薪酬结构/社保状态等）整体存入 profile
-        var known = new HashSet<string> { "employeeId", "partyId", "name", "position", "hireDate", "contractId", "city" };
+        var known = new HashSet<string> { "employeeId", "partyId", "name", "position", "hireDate", "contractId", "city", "contractKind" };
         var profile = new JsonObject();
         foreach (var kv in c.P.AsObject()) if (!known.Contains(kv.Key) && kv.Value != null) profile[kv.Key] = kv.Value.DeepClone();
-        await c.Exec(@"INSERT INTO proj.employees(employee_id,party_id,name,position,hire_date,is_shareholder,social_insurance_city,profile,source_event_id)
-            VALUES(@id,@p,@n,@pos,@h,@sh,@city,@prof::jsonb,@e)",
+        var ck = c.P["contractKind"]?.GetValue<string>() ?? "Labor";
+        await c.Exec(@"INSERT INTO proj.employees(employee_id,party_id,name,position,hire_date,is_shareholder,social_insurance_city,contract_kind,profile,source_event_id)
+            VALUES(@id,@p,@n,@pos,@h,@sh,@city,@ck,@prof::jsonb,@e)",
             ("id", c.Ps("employeeId")), ("p", c.Ps("partyId")), ("n", c.Ps("name")),
             ("pos", (object?)c.P["position"]?.GetValue<string>() ?? DBNull.Value),
             ("h", DateOnly.Parse(c.Ps("hireDate"))), ("sh", isSh),
-            ("city", c.P["city"]?.GetValue<string>() ?? "default"),
+            ("city", c.P["city"]?.GetValue<string>() ?? "default"), ("ck", ck),
             ("prof", profile.Count > 0 ? (object)profile.ToJsonString() : DBNull.Value), ("e", c.Evt.EventId));
-        await c.Todo("SocialInsurance", $"参保登记待办：{c.Ps("name")}（入职当月核定基数）", new JsonObject { ["employeeId"] = c.Ps("employeeId") });
+        if (ck == "Service")
+            c.Impact($"劳务协议用工：{c.Ps("name")} 不纳入社保参保，报酬按劳务报酬预扣个税；不得以劳务协议规避劳动关系（事实劳动关系仍须缴社保）");
+        else
+            await c.Todo("SocialInsurance", $"参保登记待办：{c.Ps("name")}（入职当月核定基数）", new JsonObject { ["employeeId"] = c.Ps("employeeId") });
         await EnsureArchive(c, "Employee", null, c.Ps("employeeId"), c.Ps("name"),
             c.P["position"]?.GetValue<string>() ?? "员工",
             profile["department"]?.GetValue<string>() ?? "待定", c.Ps("hireDate"),
@@ -895,20 +909,32 @@ public static partial class Projection
             var gross = monthly + bonuses + commissions + piece;
             if (gross <= 0) continue;
 
-            var cityRule = await c.ActiveRule("SocialInsurance.City", Pg.S(emp["social_insurance_city"]));
-            var siBase = SocialInsurance.Base(monthly, cityRule);
-            var (rc, rp) = SocialInsurance.Rates(cityRule);
-            var siPersonal = R2(siBase * rp); var siCompany = R2(siBase * rc);
+            // 劳动/劳务分流：劳动合同缴社保＋工资薪金累计预扣；劳务协议不缴社保＋劳务报酬预扣（个税法实施条例）
+            var contractKind = Pg.S(emp["contract_kind"]);
+            decimal siPersonal = 0, siCompany = 0, siBase = 0;
+            CalcOutcome iit;
+            if (contractKind == "Service")
+            {
+                iit = TaxCalc.LaborServiceIit(gross);
+            }
+            else
+            {
+                var cityRule = await c.ActiveRule("SocialInsurance.City", Pg.S(emp["social_insurance_city"]));
+                siBase = SocialInsurance.Base(monthly, cityRule);
+                var (rc, rp) = SocialInsurance.Rates(cityRule);
+                siPersonal = R2(siBase * rp); siCompany = R2(siBase * rc);
 
-            var past = await c.Rows("SELECT gross,si_personal,iit FROM proj.payroll_lines WHERE employee_id=@emp AND period LIKE @y AND period < @p", ("emp", empId), ("y", $"{year}-%"), ("p", period));
-            var cumIncome = past.Sum(x => Pg.D(x["gross"])) + gross;
-            var cumSi = past.Sum(x => Pg.D(x["si_personal"])) + siPersonal;
-            var withheld = past.Sum(x => Pg.D(x["iit"]));
-            var iit = TaxCalc.WageIitCumulative(cumIncome, past.Count + 1, cumSi, 0m, withheld);
+                var past = await c.Rows("SELECT gross,si_personal,iit FROM proj.payroll_lines WHERE employee_id=@emp AND period LIKE @y AND period < @p", ("emp", empId), ("y", $"{year}-%"), ("p", period));
+                var cumIncome = past.Sum(x => Pg.D(x["gross"])) + gross;
+                var cumSi = past.Sum(x => Pg.D(x["si_personal"])) + siPersonal;
+                var withheld = past.Sum(x => Pg.D(x["iit"]));
+                iit = TaxCalc.WageIitCumulative(cumIncome, past.Count + 1, cumSi, 0m, withheld);
+            }
             var net = gross - siPersonal - iit.Amount;
 
             var derivation = new JsonObject
             {
+                ["用工性质"] = contractKind == "Service" ? "劳务协议（不缴社保·劳务报酬预扣）" : "劳动合同（缴社保·工资薪金累计预扣）",
                 ["工资标准"] = monthly, ["规则版本"] = ApplyCtx.RuleRef(wageRule),
                 ["一次性奖金"] = bonuses, ["提成"] = commissions,
                 ["计件工资"] = piece, ["计件明细"] = pieceDetail,

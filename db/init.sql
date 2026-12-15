@@ -966,3 +966,9 @@ GRANT SELECT ON proj.archive_retention_rules TO equi_app;
 
 -- 劳动/劳务区分（薪酬引擎分流：劳动合同缴社保工资薪金预扣；劳务协议无社保按劳务报酬预扣）
 ALTER TABLE proj.employees ADD COLUMN IF NOT EXISTS contract_kind TEXT NOT NULL DEFAULT 'Labor';
+
+-- 2.3.4 股权双模式（百分比/绝对值，由章程修正决议规定）与合同模板引用
+ALTER TABLE proj.company ADD COLUMN IF NOT EXISTS equity_mode TEXT NOT NULL DEFAULT 'Percent';
+ALTER TABLE proj.company ADD COLUMN IF NOT EXISTS equity_absolute JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE proj.contracts ADD COLUMN IF NOT EXISTS template_id TEXT;
+ALTER TABLE proj.contracts ADD COLUMN IF NOT EXISTS template_version INT NOT NULL DEFAULT 0;

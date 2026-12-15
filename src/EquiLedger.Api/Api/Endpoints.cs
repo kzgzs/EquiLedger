@@ -1088,6 +1088,127 @@ public static class Endpoints
             var todos = JRows(await conn.Rows("SELECT todo_id,kind,title,detail,status,due_at FROM proj.todos WHERE kind IN ('TaxFiling','MonthlyFiling','InputApportionSettle','AnnualReport','BizIncomeSettle','IitAnnualSettle','CitAnnualSettle','SiBaseAdjust','DisabilityFund','ContributionDeadline','ContributionTransition','BeneficialOwner','PolicyCliff','LocalSurchargeWatch','DormancyExpiry') ORDER BY due_at NULLS LAST"));
             return Results.Json(new { founded = true, at = at.ToString("yyyy-MM-dd"), items, todos });
         });
+        // ---------- 2.3.1 发票中心 ----------
+        app.MapGet("/api/invoices", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var dir = req.Query["direction"].ToString();
+            var period = req.Query["period"].ToString();
+            var sql = "SELECT invoice_id,invoice_no,direction,kind,counterparty,item_name,amount,tax_rate,tax_amount,total,issued_on,period,status,use_confirmed,book_confirmed,verify_status,verify_ref,red_of,confirm_no,confirm_status,confirm_deadline,match_status,links,file_name FROM proj.invoices WHERE 1=1";
+            var ps = new List<(string, object?)>();
+            if (dir != "") { sql += " AND direction=@dir"; ps.Add(("dir", dir)); }
+            if (period != "") { sql += " AND period=@pe"; ps.Add(("pe", period)); }
+            sql += " ORDER BY issued_on DESC, invoice_id";
+            var rows = await conn.Rows(sql, ps.ToArray());
+            var outTax = Pg.D(await conn.Scalar("SELECT COALESCE(SUM(tax_amount),0) FROM proj.invoices WHERE direction='Output' AND status<>'RedFlushed'" + (period != "" ? " AND period=@pe" : ""), ps.ToArray()));
+            var inTax = Pg.D(await conn.Scalar("SELECT COALESCE(SUM(tax_amount),0) FROM proj.invoices WHERE direction='Input' AND use_confirmed=TRUE AND status NOT IN ('RedFlushed','TransferredOut')" + (period != "" ? " AND period=@pe" : ""), ps.ToArray()));
+            var waiting = Convert.ToInt64(await conn.Scalar("SELECT COUNT(*) FROM proj.invoices WHERE confirm_status='WaitingConfirm'"));
+            return Results.Json(new { rows = JRows(rows), outputTax = outTax, confirmedInputTax = inTax, waitingConfirm = waiting });
+        });
+        app.MapGet("/api/invoice/verify", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            if (!Engine.InvoiceProvider.Configured)
+                return Results.Json(new { configured = false, guide = "未配置查验服务商（EQUI_INVOICE_API_URL）。可在全国增值税发票查验平台手工查验后，以 InvoiceVerified 事件录入结论与查验截图依据；配置后本接口自动调用服务商四要素查验。" });
+            await using var conn = db.App();
+            var id = req.Query["invoiceId"].ToString();
+            var r = (await conn.Rows("SELECT invoice_no,issued_on,total FROM proj.invoices WHERE invoice_id=@i", ("i", id))).FirstOrDefault();
+            if (r is null) return Deny("发票不存在");
+            var res = await Engine.InvoiceProvider.Verify(Pg.S(r["invoice_no"]), "", Pg.Date(r["issued_on"]), Pg.D(r["total"]));
+            return Results.Json(new { configured = true, status = res?.status ?? "Unavailable", reference = res?.reference ?? "" });
+        });
+        // 开票试通道：配置服务商后向电子发票服务平台申请号码；号码回传后仍须提交 InvoiceRegistered 事件入链（治理不断链）
+        app.MapPost("/api/invoice/issue", async (HttpRequest req, JsonObject body) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || c.Role != "Operator") return Deny("仅操作员可申请开票");
+            if (!Engine.InvoiceProvider.Configured)
+                return Results.Json(new { configured = false, guide = "未配置开票服务商（EQUI_INVOICE_API_URL/KEY）。请在电子发票服务平台或乐企/百望/诺诺等服务商处开具后，用「登记发票」把 20 位数电票号码与原件哈希登记入链；配置凭证后本接口可直接申请号码。" });
+            var invoiceNo = await Engine.InvoiceProvider.Issue(body);
+            return Results.Json(new { configured = true, invoiceNo });
+        });
+        // ---------- 2.3.2/2.3.3/2.3.4 只读面板 ----------
+        app.MapGet("/api/contract-templates", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT template_id,version,name,category,status,legal_notes,variables,created_at FROM proj.contract_templates ORDER BY template_id, version DESC")));
+        });
+        app.MapGet("/api/contract-template-body", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var r = (await conn.Rows("SELECT body,variables,legal_notes,version FROM proj.contract_templates WHERE template_id=@t AND version=@v",
+                ("t", req.Query["templateId"].ToString()), ("v", int.TryParse(req.Query["version"].ToString(), out var v) ? v : 0))).FirstOrDefault();
+            if (r is null) return Deny("模板版本不存在");
+            return Results.Json(new { body = Pg.S(r["body"]), variables = Pg.J(r["variables"]), legalNotes = Pg.S(r["legal_notes"]), version = Convert.ToInt32(r["version"]) });
+        });
+        app.MapGet("/api/retention-rules", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT rule_id,category,retention,basis FROM proj.archive_retention_rules ORDER BY rule_id")));
+        });
+        app.MapGet("/api/compliance-filings", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT filing_id,kind,ref_year,ref_id,status,detail,filed_on FROM proj.compliance_filings ORDER BY filed_on DESC")));
+        });
+        app.MapGet("/api/capital-calls", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var rows = await conn.Rows("SELECT call_id,party_id,amount,called_on,grace_deadline,status FROM proj.capital_calls ORDER BY called_on DESC");
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            return Results.Json(rows.Select(r => new Dictionary<string, object?>(r)
+            {
+                ["graceLeft"] = Math.Max(0, Pg.Date(r["grace_deadline"]).DayNumber - today.DayNumber)
+            }));
+        });
+        app.MapGet("/api/dilution", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            return Results.Json(JRows(await conn.Rows("SELECT d.party_id,p.name,d.before_ratio,d.after_ratio,d.subscribed,d.paid_in,d.source_event_id FROM proj.dilution_impacts d LEFT JOIN proj.parties p ON p.party_id=d.party_id ORDER BY d.id DESC")));
+        });
+        app.MapGet("/api/hr-policy", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            if (!DateOnly.TryParse(req.Query["birth"].ToString(), out var birth)) return Deny("birth 必填 YYYY-MM-DD");
+            var gender = req.Query["gender"].ToString(); if (gender == "") gender = "Male";
+            var cadre = req.Query["femaleCadre"].ToString() == "1";
+            var plan = Engine.HrPolicy.Estimate(birth, gender, cadre);
+            int.TryParse(req.Query["year"].ToString(), out var year); if (year == 0) year = DateTime.UtcNow.Year;
+            decimal.TryParse(req.Query["declaredBase"].ToString(), out var dbase);
+            decimal.TryParse(req.Query["baseMin"].ToString(), out var bmin);
+            decimal.TryParse(req.Query["baseMax"].ToString(), out var bmax);
+            var (clamped, flag) = Engine.HrPolicy.CheckBase(dbase, bmin, bmax);
+            return Results.Json(new
+            {
+                retirement = new { category = plan.Category, originalAge = plan.OriginalAge, delayMonths = plan.DelayMonths, retirementDate = plan.RetirementDate.ToString("yyyy-MM-dd"), minContributionYears = plan.MinContributionYears, note = plan.Note },
+                minContribution = Engine.HrPolicy.MinContributionText(year),
+                baseCheck = new { declared = dbase, clamped, flag }
+            });
+        });
+        app.MapGet("/api/equity-mode", async (HttpRequest req) =>
+        {
+            var c = await Auth(req, db);
+            if (c is null || !ReadRoles.Contains(c.Role)) return Deny("无权访问");
+            await using var conn = db.App();
+            var r = (await conn.Rows("SELECT equity_mode,equity_absolute FROM proj.company WHERE id=1")).FirstOrDefault();
+            return Results.Json(new { mode = r is null ? "Percent" : Pg.S(r["equity_mode"]), absolute = r is null ? new JsonObject() : Pg.J(r["equity_absolute"]) });
+        });
         app.MapGet("/api/donations", async (HttpRequest req) =>
         {
             var c = await Auth(req, db);

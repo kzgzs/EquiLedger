@@ -86,4 +86,11 @@ public static class Pg
     public static JsonNode J(object? o) => o is string s ? (JsonNode.Parse(s) ?? new JsonObject()) : new JsonObject();
     public static decimal D(object? o) => o is null or DBNull ? 0m : Convert.ToDecimal(o);
     public static string S(object? o) => o?.ToString() ?? "";
+    // Npgsql 默认把 DATE 列映射为 DateTime；统一入口兼容 DateTime/DateOnly，避免直接强转炸库
+    public static DateOnly Date(object? o) => o switch
+    {
+        DateOnly d => d,
+        DateTime dt => DateOnly.FromDateTime(dt),
+        _ => DateOnly.Parse(o?.ToString() ?? "")
+    };
 }

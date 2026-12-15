@@ -67,6 +67,9 @@ const tag = (v, map) => `<span class="tag ${map[v] || 'dim'}">${esc(v)}</span>`;
 
 // ---------- 中文对照（不影响任何功能，仅显示层） ----------
 const EVENT_CN = {
+  InvoiceRegistered: '发票登记', InvoiceVerified: '发票验真结论', InvoiceUsageConfirmed: '进项用途确认', InvoiceRedFlushed: '发票红冲', InvoiceRedConfirmed: '红字确认单录入',
+  ComplianceFiled: '合规备案回执', CapitalCallIssued: '股东催缴书', CapitalCallForfeited: '股东失权执行', CompanyDormant: '歇业备案', CompanyResume: '恢复营业',
+  ContractTemplateSaved: '合同模板保存', EquityModeSet: '股权计量模式执行',
   CompanyFounded: '公司设立', ResolutionRecorded: '决议入链（线下纪要）', ResolutionProposed: '发起议案', ResolutionVoted: '股东表决',
   CapitalPaidIn: '实缴到账', RevenueRecorded: '收入确认', ExpenseRecorded: '费用报销', RuleActivated: '规则生效',
   ContractSigned: '合同签署', ContractAccessed: '私密合同查阅', ContractMilestonePerformed: '合同履约里程碑', ContractArchived: '合同归档', DonationMade: '对外捐赠', TaxPolicyFetched: '税务政策抓取', TaxPolicyActivated: '税务政策生效', EmployeeHired: '员工入职', PayrollRun: '工资计算发放',
@@ -183,7 +186,7 @@ const NAV_PRIMARY = [
   ['todo', '待办', [['todo', '待办']]],
   ['gov', '企业治理', [['cap', '股权结构'], ['events', '事件流'], ['res', '决议'], ['submit', '操作员录入'], ['rules', '规则库'], ['audit', '审计验真']]],
   ['equity', '股东权益', [['div', '分红'], ['esop', '员工持股']]],
-  ['fintax', '财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['fund', '资金管理'], ['budget', '预算管理']]],
+  ['fintax', '财务税务', [['fin', '财务'], ['pay', '薪酬'], ['tax', '税务申报'], ['inv', '发票中心'], ['fund', '资金管理'], ['budget', '预算管理']]],
   ['biz', '经营业务', [['scm', '采购'], ['sales', '销售管理'], ['crm', '客户关系'], ['supply', '供应链'], ['contract', '合同'], ['project', '项目管理']]],
   ['ops', '生产运营', [['erp', '资源总览'], ['prod', '生产管理'], ['stock', '库存管理'], ['quality', '质量管理'], ['logistics', '物流运输'], ['aftersale', '售后服务']]],
   ['asset', '企业资源', [['asset', '企业资产'], ['hr', '人力资源'], ['archives', '档案管理'], ['ip', '知识产权'], ['admin', '行政办公']]],
@@ -195,10 +198,10 @@ const TABS = [...NAV_PRIMARY.flatMap(p => p[2]), ['quick', '移动快捷']];
 // 角色可见菜单：治理身份只浏览+表决，不做日常操作；操作员全量；IT管理员仅账号安全
 const ROLE_TABS = {
   Admin: ['account', 'syssec'],
-  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
-  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
+  Chairman: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'inv', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
+  Director: ['dash', 'account', 'quick', 'todo', 'cap', 'events', 'res', 'div', 'esop', 'fin', 'inv', 'contract', 'scm', 'sales', 'ip', 'asset', 'archives', 'analytics', 'audit', 'legal', 'report', 'seals', 'group'],
   Shareholder: ['dash', 'account', 'quick', 'todo', 'cap', 'div', 'esop', 'res', 'events', 'archives', 'legal', 'seals', 'group'],
-  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics', 'seals', 'group'],
+  Supervisor: ['dash', 'account', 'quick', 'todo', 'fin', 'inv', 'events', 'audit', 'cap', 'res', 'report', 'archives', 'legal', 'contract', 'analytics', 'seals', 'group'],
   Employee: ['dash', 'account', 'quick', 'seals'],
   FormerOperator: ['dash', 'account', 'quick', 'events', 'res', 'audit']
 };
@@ -863,7 +866,7 @@ async function evPost(type, payload, resNo, fileId, msgId) {
   return api('/api/events', 'POST', { type, resolutionNo: resNo || null, payload, evidence: [{ name: j.fileName, hash: j.hash }], opSecret: op || undefined });
 }
 // 重要操作清单（与服务端 Guard.CriticalOps 同口径）：操作密码二次认证
-const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountRoleGranted', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged', 'HandoverStarted', 'HandoverCompleted', 'ProfileIdentityUpdated', 'EmergencyCompleted', 'EmergencyContactUpdated']);
+const CRIT = new Set(['ShareSubscription', 'ShareTransfer', 'ShareExit', 'ShareholderDeceased', 'DividendPaid', 'RuleActivated', 'CorrectionRecorded', 'ModuleSwitchChanged', 'AccountAdded', 'AccountRoleGranted', 'AccountStatusChanged', 'OperatorHandover', 'PayrollPaid', 'PurchasePaid', 'LoanReceived', 'LoanRepaid', 'IpCapitalized', 'IpDisposed', 'EsopGranted', 'EsopExited', 'VirtualDividendPaid', 'InvestmentMade', 'CompanyInfoChanged', 'HandoverStarted', 'HandoverCompleted', 'ProfileIdentityUpdated', 'EmergencyCompleted', 'EmergencyContactUpdated', 'CapitalCallForfeited', 'EquityModeSet']);
 function askOp() {
   return new Promise(res => {
     let d = document.getElementById('opModal');
@@ -1202,6 +1205,18 @@ async function submitSponsor() {
 }
 
 const TEMPLATES = {
+  InvoiceRegistered: { invoiceId: '', invoiceNo: '', direction: 'Input', kind: '数电专票', counterparty: '', itemName: '', taxClassCode: '', amount: 0, taxRate: 0.13, taxAmount: 0, issuedOn: '', period: '', links: { orderId: '', poNo: '', contractId: '', flowId: '', waybillNo: '' }, fileHash: '', fileName: '' },
+  InvoiceVerified: { invoiceId: '', verifyStatus: 'Verified', reference: '' },
+  InvoiceUsageConfirmed: { invoiceId: '', bookConfirmed: true },
+  InvoiceRedFlushed: { blueId: '', redInvoiceNo: '', confirmNo: '', reason: '' },
+  InvoiceRedConfirmed: { blueId: '', confirmNo: '' },
+  ComplianceFiled: { kind: 'AnnualReport', refYear: 2026, refId: '', detail: {} },
+  CapitalCallIssued: { callId: '', partyId: '', amount: 0, graceDays: 60 },
+  CapitalCallForfeited: { callId: '' },
+  CompanyDormant: { dormantUntil: '' },
+  CompanyResume: {},
+  ContractTemplateSaved: { templateId: '', name: '', category: 'Labor', body: '', variables: [{ name: 'partyA', label: '甲方名称' }], legalNotes: '' },
+  EquityModeSet: { mode: 'Percent', absolute: {} },
   ResolutionRecorded: { resolutionNo: 'RES-2026-001', title: '事项', kind: 'Bonus', params: { employeeId: 'e1', amount: 2000 }, votes: [{ partyId: 'alice', approve: true }], passed: true },
   ResolutionProposed: { resolutionNo: 'RES-2026-002', title: '议案', kind: 'PayrollChange', body: 'Shareholders', params: { subjectParty: 'alice' } },
   SealRegistered: { name: '公司法定名称章', kind: 'Legal', imageHash: '印模图像哈希', certIssuer: '证书颁发机构', certSerial: '证书序列号', certValidFrom: '2026-01-01', certValidTo: '2029-01-01', certHash: '证书文件哈希', scope: '使用范围', restrictions: '使用限制', authorizedUsers: ['op'] },
@@ -1307,6 +1322,12 @@ const TEMPLATES = {
 };
 // ---------- 操作员友好表单：模板自动生成中文输入项，全程无代码 ----------
 const PAY_CN = {
+  invoiceId: '发票ID', invoiceNo: '发票号码', direction: '方向(Output销项/Input进项)', taxRate: '税率', taxAmount: '税额', issuedOn: '开票日期',
+  blueId: '原蓝票ID', redInvoiceNo: '红字发票号码', confirmNo: '红字确认单编号', verifyStatus: '验真结论(Verified/Failed)', reference: '查验参考号',
+  bookConfirmed: '已入账确认', callId: '催缴书编号', graceDays: '宽限天数(≥60)', dormantUntil: '歇业截止日', templateId: '模板编号', templateVersion: '模板版本',
+  body: '模板正文', variables: '变量清单', legalNotes: '法律提示', mode: '计量模式(Percent/Absolute)', absolute: '绝对值金额表',
+  refYear: '备案年度', refId: '备案引用号', detail: '备案明细', counterparty: '对方名称', itemName: '货物或服务名称', taxClassCode: '税收分类编码',
+  reason: '红冲原因', smeCounterparty: '相对方是否中小企业',
   resolutionNo: '决议编号', title: '事项名称', kind: '类别', params: '批准参数', votes: '表决名单', passed: '是否通过', approve: '同意',
   partyId: '主体编号', partyName: '主体名称', amount: '金额', premium: '溢价', customer: '客户', category: '分类', payee: '收款方', payeeAccount: '收款账号',
   ruleId: '规则编号', subject: '适用对象', monthly: '月薪', contractId: '合同编号', contractType: '合同类型', parties: '签约方', secrecy: '密级', docHash: '依据哈希', clauses: '条款列表',
@@ -1735,6 +1756,142 @@ async function groupRevoke(id) {
   if (!confirm('吊销后上级立即无法读取本公司，确认？')) return;
   try { await api('/api/group/revoke', 'POST', { id }); openTab('group'); } catch (e) { alert(e.message); }
 }
+// ---------- 2.3.1–2.3.4：发票中心页签＋各域补充面板 ----------
+async function gotoSubmit(t, preset) {
+  if (ME.role !== 'Operator') { alert('仅操作员可录入；治理身份请在决议页表决。'); return; }
+  await openTab('submit');
+  $('evType').value = t; evTemplate();
+  const set = (p, val) => {
+    let el = document.querySelector(`[data-p="${p}"]`);
+    if (!el) { el = document.createElement('input'); el.type = 'hidden'; el.dataset.p = p; el.dataset.t = typeof val === 'number' ? 'num' : 'str'; $('evFields').appendChild(el); }
+    if (el.tagName === 'SELECT') el.value = String(val); else el.value = val == null ? '' : String(val);
+  };
+  for (const [k, v] of Object.entries(preset || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) { for (const [sk, sv] of Object.entries(v)) set(k + '.' + sk, sv); }
+    else set(k, v);
+  }
+}
+async function invVerify(id) {
+  const r = await api('/api/invoice/verify?invoiceId=' + encodeURIComponent(id));
+  if (!r.configured) { alert(r.guide); await gotoSubmit('InvoiceVerified', { invoiceId: id }); return; }
+  alert('服务商查验结论：' + r.status + '（参考 ' + r.reference + '）');
+  await gotoSubmit('InvoiceVerified', { invoiceId: id, verifyStatus: r.status === 'Verified' ? 'Verified' : 'Failed', reference: r.reference });
+}
+async function invIssue() {
+  try {
+    const r = await api('/api/invoice/issue', 'POST', {});
+    if (!r.configured) { alert(r.guide); await gotoSubmit('InvoiceRegistered'); return; }
+    if (!r.invoiceNo) { alert('服务商未返回发票号码，请在服务商平台确认后手工登记。'); return; }
+    alert('服务商已分配发票号码：' + r.invoiceNo + '，请补全其余信息后提交登记入链。');
+    await gotoSubmit('InvoiceRegistered', { invoiceNo: r.invoiceNo, direction: 'Output' });
+  } catch (e) { alert(e.message); }
+}
+RENDER.inv = async () => {
+  const dir = ($('invDir') && $('invDir').value) || '';
+  const pe = ($('invPeriod') && $('invPeriod').value) || '';
+  const d = await api('/api/invoices?direction=' + encodeURIComponent(dir) + '&period=' + encodeURIComponent(pe));
+  const isOp = ME.role === 'Operator';
+  const stCn = { Issued: '已开具', Received: '已接收', Confirmed: '已确认用途', RedFlushed: '已红冲', TransferredOut: '已转出', Voided: '已作废' };
+  const mtCn = { Matched: '四流一致', Partial: '部分一致', Unmatched: '不一致', Unchecked: '未勾稽' };
+  let h = `<h2>发票中心（登记·验真·用途确认·红冲·四流勾稽）</h2>
+  <div class="row"><select id="invDir"><option value="">全部方向</option><option value="Output"${dir === 'Output' ? ' selected' : ''}>销项</option><option value="Input"${dir === 'Input' ? ' selected' : ''}>进项</option></select>
+  <input id="invPeriod" value="${esc(pe)}" placeholder="YYYY-MM" style="width:110px"><button onclick="openTab('inv')">查询</button>
+  ${isOp ? '<button class="blue" onclick="gotoSubmit(\'InvoiceRegistered\')">登记发票</button><button class="ghost" onclick="invIssue()">服务商开票</button>' : ''}</div>
+  <p>销项税额合计 <b>${money(d.outputTax)}</b> · 已确认用途进项税额 <b>${money(d.confirmedInputTax)}</b> · 待对方确认红字单 <b>${d.waitingConfirm}</b> 张</p>
+  <p class="hint">流程：登记（号码＋原件哈希）→ 验真（配置服务商自动四要素查验，未配置则手工查验后录入结论）→ 进项用途确认（进入留抵池）→ 红冲（已抵扣/已入账须72小时内对方确认）。四流勾稽=订单/合同/资金/物流引用比对，不一致自动生成税务风险待办。本系统不代替税务机关开票。</p>
+  ${table([['invoice_no', '发票号码'], ['direction', '方向'], ['counterparty', '对方'], ['amount', '不含税'], ['tax_rate', '税率'], ['tax_amount', '税额'], ['total', '价税合计'], ['issued_on', '开票日'], ['period', '所属期'], ['status', '状态'], ['verify_status', '验真'], ['match_status', '勾稽']],
+    d.rows.map(r => Object.assign({}, r, { direction: r.direction === 'Output' ? '销项' : '进项', status: stCn[r.status] || r.status, match_status: mtCn[r.match_status] || r.match_status })),
+    { amount: money, tax_amount: money, total: money })}
+  <h3>逐张操作</h3>
+  ${d.rows.map(r => `<div class="row"><b style="min-width:150px">${esc(r.invoice_no || r.invoice_id)}</b>
+    ${isOp ? `<button class="ghost" onclick="invVerify('${esc(r.invoice_id)}')">验真</button>` : ''}
+    ${isOp && r.direction === 'Input' && !r.use_confirmed && r.status !== 'RedFlushed' ? `<button class="ghost" onclick="gotoSubmit('InvoiceUsageConfirmed',{invoiceId:'${esc(r.invoice_id)}'})">用途确认</button>` : ''}
+    ${isOp && r.status !== 'RedFlushed' && !r.red_of ? `<button class="warn" onclick="gotoSubmit('InvoiceRedFlushed',{blueId:'${esc(r.invoice_id)}'})">红冲</button>` : ''}
+    ${isOp && r.confirm_status === 'WaitingConfirm' ? `<button class="ghost" onclick="gotoSubmit('InvoiceRedConfirmed',{blueId:'${esc(r.red_of)}'})">录入确认单</button>` : ''}
+    <span class="hint">${esc(r.counterparty)} · ${stCn[r.status] || r.status}${r.confirm_status === 'WaitingConfirm' ? ' · 待确认（72小时）' : ''}</span></div>`).join('') || '<p class="hint">暂无发票</p>'}`;
+  $('tabBody').innerHTML = h;
+};
+async function capExtra() {
+  const [calls, dil, em] = await Promise.all([api('/api/capital-calls'), api('/api/dilution'), api('/api/equity-mode')]);
+  const isOp = ME.role === 'Operator';
+  window.EQ_ABS = window.EQ_ABS || {};
+  return `<h3>股东催缴与失权（公司法第52条：宽限≥60日）</h3>
+  ${isOp ? '<div class="row"><button class="blue" onclick="gotoSubmit(\'CapitalCallIssued\')">发出催缴书（需决议）</button></div>' : ''}
+  ${table([['call_id', '催缴书'], ['party_id', '股东'], ['amount', '催缴额'], ['called_on', '发出日'], ['grace_deadline', '宽限至'], ['graceLeft', '剩余天数'], ['status', '状态']], calls, { amount: money })}
+  ${isOp ? calls.filter(c => c.status === 'Called').map(c => `<div class="row"><b>${esc(c.call_id)}</b><button class="warn" onclick="gotoSubmit('CapitalCallForfeited',{callId:'${esc(c.call_id)}'})">宽限届满·失权决议执行</button><span class="hint">须先经股东会专项决议；失权后6个月内转让或减资注销，20个工作日内公示</span></div>`).join('') : ''}
+  <h3>增资稀释影响台账</h3>
+  ${table([['name', '股东'], ['before_ratio', '稀释前比例'], ['after_ratio', '稀释后比例'], ['subscribed', '认缴额'], ['paid_in', '实缴额']], dil)}
+  <h3>股权计量模式（章程决议规定：百分比 / 绝对值）</h3>
+  <p>当前模式：<b>${em.mode === 'Absolute' ? '绝对值（按决议金额分红）' : '百分比（按实缴比例分红）'}</b></p>
+  ${em.mode === 'Absolute' ? table([['k', '股东'], ['v', '决议金额']], Object.entries(em.absolute || {}).map(([k, v]) => ({ k, v })), { v: money }) : ''}
+  ${isOp ? `<div class="row"><input id="eqAbsParty" placeholder="股东ID" style="width:120px"><input id="eqAbsAmt" placeholder="分红金额" style="width:120px"><button class="ghost" onclick="eqAbsAdd()">加入金额表</button><button class="blue" onclick="gotoSubmit('EquityModeSet',{mode:'Absolute',absolute:window.EQ_ABS})">提交绝对值模式（需章程修正决议）</button><button class="ghost" onclick="gotoSubmit('EquityModeSet',{mode:'Percent'})">切回百分比模式</button></div><div id="eqAbsList" class="hint"></div>` : ''}`;
+}
+function eqAbsAdd() {
+  const p = $('eqAbsParty').value.trim(), a = parseFloat($('eqAbsAmt').value);
+  if (!p || isNaN(a) || a < 0) { alert('股东ID与金额必填'); return; }
+  window.EQ_ABS[p] = a;
+  $('eqAbsList').innerHTML = Object.entries(window.EQ_ABS).map(([k, v]) => `${esc(k)}：${money(v)}`).join('　');
+}
+async function hrExtra() {
+  return `<h3>人力政策测算（延迟退休·最低缴费年限·社保基数上下限）</h3>
+  <div class="row"><input id="hrBirth" placeholder="出生 YYYY-MM-DD" style="width:140px">
+  <select id="hrGender"><option value="Male">男职工</option><option value="Female">女职工</option></select>
+  <select id="hrCadre"><option value="0">女工人(原50)</option><option value="1">女干部(原55)</option></select>
+  <input id="hrYear" placeholder="退休年份(默认今年)" style="width:140px">
+  <button onclick="calcHr()">测算退休与缴费年限</button></div>
+  <div class="row"><input id="hrBase" placeholder="申报社保基数" style="width:120px"><input id="hrMin" placeholder="当地下限(社平60%)" style="width:140px"><input id="hrMax" placeholder="当地上限(社平300%)" style="width:140px"><button class="ghost" onclick="calcHrBase()">基数校验</button></div>
+  <div id="hrPolicyOut"></div>
+  <p class="hint">依据：全国人大常委会渐进式延迟退休决定（2025-01-01 施行）；养老保险最低缴费年限 2030 年起每年提高6个月至20年；基数口径国办发〔2019〕13号（60%–300%）。测算仅供核定参考，申报以社保经办机构为准。</p>`;
+}
+async function calcHr() {
+  const b = $('hrBirth').value; if (!b) { alert('出生日期必填'); return; }
+  const r = await api(`/api/hr-policy?birth=${encodeURIComponent(b)}&gender=${$('hrGender').value}&femaleCadre=${$('hrCadre').value}&year=${encodeURIComponent($('hrYear').value || '')}`);
+  $('hrPolicyOut').innerHTML = `<div class="panel m-card"><b>${esc(r.retirement.category)}</b>：原法定 ${r.retirement.originalAge} 岁，延迟 ${r.retirement.delayMonths} 个月 → 退休 ${esc(r.retirement.retirementDate)}；最低缴费 ${r.retirement.minContributionYears} 年。<br>${esc(r.retirement.note)}<br>退休当年最低缴费年限口径：${esc(r.minContribution)}</div>`;
+}
+async function calcHrBase() {
+  const r = await api(`/api/hr-policy?birth=1980-01-01&declaredBase=${encodeURIComponent($('hrBase').value || 0)}&baseMin=${encodeURIComponent($('hrMin').value || 0)}&baseMax=${encodeURIComponent($('hrMax').value || 0)}`);
+  $('hrPolicyOut').innerHTML = `<div class="panel m-card">核定基数 <b>${money(r.baseCheck.clamped)}</b>　${esc(r.baseCheck.flag || '申报基数在上下限之间，按申报核定')}</div>`;
+}
+async function contractExtra() {
+  const ts = await api('/api/contract-templates');
+  const isOp = ME.role === 'Operator';
+  const act = ts.filter(t => t.status === 'Active');
+  const catCn = { Labor: '劳动合同', Service: '劳务协议', Sales: '销售', Purchase: '采购', Lease: '租赁', NDA: '保密', Custom: '自定义' };
+  return `<h3>合同模板库（可编辑·可自定义·版本入链）</h3>
+  ${isOp ? '<div class="row"><button class="blue" onclick="gotoSubmit(\'ContractTemplateSaved\')">新建模板</button><span class="hint">劳动合同模板必含合同期限/劳动报酬/社会保险条款，否则守卫拦截；劳务协议不缴社保、按劳务报酬预扣个税</span></div>' : ''}
+  ${table([['template_id', '模板'], ['name', '名称'], ['category', '类别'], ['version', '版本'], ['status', '状态']], act.map(t => Object.assign({}, t, { category: catCn[t.category] || t.category })))}
+  ${isOp ? act.map(t => `<div class="row"><b style="min-width:140px">${esc(t.name)} v${t.version}</b>
+    <button class="ghost" onclick="editTemplate('${esc(t.template_id)}',${t.version})">编辑出新版本</button>
+    <button class="ghost" onclick="gotoSubmit('ContractSigned',{templateId:'${esc(t.template_id)}',templateVersion:${t.version}}')">用此模板签合同</button></div>`).join('') : ''}
+  <h4>历史版本（留痕可追溯）</h4>
+  ${table([['template_id', '模板'], ['version', '版本'], ['status', '状态'], ['created_at', '生效时间']], ts.filter(t => t.status !== 'Active'))}`;
+}
+async function editTemplate(id, ver) {
+  const b = await api(`/api/contract-template-body?templateId=${encodeURIComponent(id)}&version=${ver}`);
+  const meta = (await api('/api/contract-templates')).find(t => t.template_id === id && t.version === ver);
+  await gotoSubmit('ContractTemplateSaved', { templateId: id, name: meta ? meta.name : id, category: meta ? meta.category : 'Custom', body: b.body, legalNotes: b.legalNotes });
+}
+async function archivesExtra() {
+  const rs = await api('/api/retention-rules');
+  return `<h3>档案保管期限矩阵（法定最低期限）</h3>
+  ${table([['rule_id', '编号'], ['category', '档案类别'], ['retention', '保管期限'], ['basis', '依据']], rs)}
+  <p class="hint">本系统事件链 Append-Only 不删除；到期销毁须股东会/董事会决议＋销毁清册入链（清册本身永久保管），操作员不得自行删除档案。</p>`;
+}
+async function taxExtra() {
+  const fs = await api('/api/compliance-filings');
+  const isOp = ME.role === 'Operator';
+  const kCn = { AnnualReport: '工商年报', BeneficialOwner: '受益所有人备案', Publicity: '公示系统公示', TaxRegistration: '税务登记事项', SocialInsurance: '社保登记', ForeignInvestReport: '外商投资信息报告', Dormancy: '歇业备案' };
+  return `<h3>工商合规备案台账</h3>
+  ${isOp ? `<div class="row"><button class="blue" onclick="gotoSubmit('ComplianceFiled')">录入备案回执</button><button class="ghost" onclick="gotoSubmit('CompanyDormant')">歇业备案(≤3年)</button><button class="ghost" onclick="gotoSubmit('CompanyResume')">恢复营业</button></div>` : ''}
+  ${table([['filing_id', '备案号'], ['kind', '类别'], ['ref_year', '年度'], ['ref_id', '引用'], ['filed_on', '备案日'], ['status', '状态']], fs.map(f => Object.assign({}, f, { kind: kCn[f.kind] || f.kind })))}
+  <p class="hint">年报每年1-6月；受益所有人备案按央行令第12号；歇业期间仍须年报；回执入链后合规日历自动销项。</p>`;
+}
+// cap/contract/archives 在 RENDER 对象字面量中定义且不在 MENU_BIZ，可直接包装；
+// hr/tax 由下方 MENU_BIZ 循环生成，包装须放在该循环之后，否则会被覆盖
+for (const [tab, fn] of [['cap', capExtra], ['contract', contractExtra], ['archives', archivesExtra]]) {
+  const base = RENDER[tab];
+  RENDER[tab] = async () => { await base(); try { $('tabBody').insertAdjacentHTML('beforeend', await fn()); } catch (e) { $('tabBody').insertAdjacentHTML('beforeend', `<div class="msg err">${esc(e.message)}</div>`); } };
+}
 const BIZ_LINKS = { stock: ['erp'], prod: ['erp', 'scan'], quality: ['scan'], asset: ['erp', 'fin'], hr: ['pay'], tax: ['fin'], fund: ['fin'], sales: ['scm', 'contract'], supply: ['scm'], logistics: ['scan'], crm: ['sales'], aftersale: ['crm'], budget: ['fin'], project: ['contract'], analytics: ['dash'], org: ['module'], syssec: ['audit'], admin: ['scm'] };
 for (const [tab, kinds] of Object.entries(MENU_BIZ)) {
   RENDER[tab] = async () => {
@@ -1759,6 +1916,16 @@ RENDER['hr'] = async () => {
   <p class="hint">全员人员档案（员工/管理层/董事长/股东/监事/操作员）在「企业资源 → 档案管理」：查看全部表单、点击展开详细档案；空白A4档案表可下载打印，填写并贴工作证式相片后高清拍照交操作员上传建档（表内不含登录名/密码字段）。</p>
   <div class="row"><button onclick="openTab('archives')">打开档案管理</button><button class="ghost" onclick="window.open('/archive-form.html','_blank')">下载空白档案表（A4打印）</button></div></div>`);
 };
+// 2.3.3 人力政策测算面板（延迟退休/缴费年限/社保基数）挂在人力资源页末尾
+{
+  const prevHr = RENDER['hr'];
+  RENDER['hr'] = async () => { await prevHr(); try { $('tabBody').insertAdjacentHTML('beforeend', await hrExtra()); } catch (e) { $('tabBody').insertAdjacentHTML('beforeend', `<div class="msg err">${esc(e.message)}</div>`); } };
+}
+// 2.3.2 工商合规备案台账挂在税务申报页末尾（MENU_BIZ 通用渲染之后包装）
+{
+  const prevTax = RENDER['tax'];
+  RENDER['tax'] = async () => { await prevTax(); try { $('tabBody').insertAdjacentHTML('beforeend', await taxExtra()); } catch (e) { $('tabBody').insertAdjacentHTML('beforeend', `<div class="msg err">${esc(e.message)}</div>`); } };
+}
 // 2.0.0 MRP 净需求测算：生产页置顶，订单剩余×BOM−库存→缺料采购建议（只读测算，不下单）
 const baseProd = RENDER['prod'];
 RENDER['prod'] = async () => {

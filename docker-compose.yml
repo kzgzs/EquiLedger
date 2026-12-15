@@ -53,6 +53,9 @@ services:
       EQUI_OCR_API_BASE: "${EQUI_OCR_API_BASE:-}"
       EQUI_OCR_KEY: "${EQUI_OCR_KEY:-}"
       EQUI_OCR_PATH: "${EQUI_OCR_PATH:-}"
+      # 发票服务商（乐企/百望/诺诺等税务数字账户通道）：留空=登记模式（手工开具后登记入链）
+      EQUI_INVOICE_API_URL: "${EQUI_INVOICE_API_URL:-}"
+      EQUI_INVOICE_API_KEY: "${EQUI_INVOICE_API_KEY:-}"
     ports:
       - "8090:8080"
     volumes:
