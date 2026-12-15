@@ -16,6 +16,28 @@ function applyTheme(t) {
 function toggleTheme() { applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
 applyTheme(localStorage.getItem('equi_theme') || 'dark');
 
+// ---------- 界面风格（参考 VoltAgent/awesome-design-md 大咖设计体系；与明暗组合） ----------
+const STYLES = [
+  { id: '', name: '玄铁默认', desc: '墨青底·松绿主色·账本气质' },
+  { id: 'stripe', name: 'Stripe 紫韵', desc: '支付基础设施·紫渐变·轻字重优雅' },
+  { id: 'vercel', name: 'Vercel 极简', desc: '黑白精度·几何无衬线·发丝线' },
+  { id: 'apple', name: 'Apple 留白', desc: '高级留白· SF 系·影院级克制' },
+  { id: 'anthropic', name: 'Anthropic 暖纸', desc: '暖象牙纸·陶土主色·衬线标题' },
+  { id: 'volt', name: 'VoltAgent 夜翠', desc: 'void 黑·翡翠主色·终端原生' },
+  { id: 'airbnb', name: 'Airbnb 暖珊瑚', desc: '暖珊瑚·圆角亲和·照片驱动' }
+];
+function applyStyle(s) {
+  if (s) document.documentElement.dataset.style = s; else delete document.documentElement.dataset.style;
+  localStorage.setItem('equi_style', s || '');
+}
+function openStyleMenu() {
+  $('modalTitle').textContent = '界面风格（与明暗模式自由组合）';
+  $('modalBody').innerHTML = '<div class="cards">' + STYLES.map(s =>
+    `<div class="card" style="cursor:pointer" onclick="applyStyle('${s.id}');closeModal()"><div class="k">${esc(s.name)}${(localStorage.getItem('equi_style') || '') === s.id ? ' ✓' : ''}</div><div class="hint">${esc(s.desc)}</div></div>`).join('') + '</div><p class="hint">风格取自 VoltAgent/awesome-design-md 收录的品牌设计体系配色/字族/圆角气质；明暗按钮独立切换，组合共 14 种观感。选择仅存本机浏览器。</p>';
+  $('modal').style.display = 'flex';
+}
+applyStyle(localStorage.getItem('equi_style') || '');
+
 async function api(path, method = 'GET', body) {
   const opt = { method, headers: { 'Authorization': 'Bearer ' + TOKEN } };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }

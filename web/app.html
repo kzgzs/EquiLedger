@@ -1,0 +1,54 @@
+<!-- 玄铁栈道 EquiLedger · 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top · 商业授权条件：保留本署名 -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>玄铁栈道 EquiLedger · 企业智能计算治理系统</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/logo.png" alt="logo" class="brand-logo" onerror="this.style.display='none'"><b id="brandName">玄铁栈道</b> <span>EquiLedger</span><em>权力制衡 · 过程透明 · 责任追溯 · 自动核算 · 公平公正的企业统管智能系统</em></div>
+  <div class="head-right">
+    <button class="ghost" onclick="showDev()">关于/开发者</button>
+    <button class="ghost" onclick="showSponsor()">赞助开发</button>
+    <button class="ghost theme-btn" onclick="openStyleMenu()" title="界面风格（多大咖设计体系）">🎨</button>
+    <button id="themeBtn" class="ghost theme-btn" onclick="toggleTheme()" title="切换明暗模式">☀️</button>
+    <span id="licChip"></span>
+    <div id="userBox"></div>
+  </div>
+</header>
+
+<div id="authView" class="panel narrow">
+  <h2>登录</h2>
+  <input id="loginUser" placeholder="用户名">
+  <input id="loginPass" type="password" placeholder="密码">
+  <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button type="button" class="ghost" onclick="loadCaptcha()">刷新</button></div>
+  <button onclick="login()">登录</button>
+  <div id="authMsg" class="msg"></div>
+  <p class="hint"><button type="button" class="ghost" onclick="showEmergency()">紧急接管申请（操作员失联/重病/失能/去世）</button></p>
+</div>
+<div id="inviteView" class="panel narrow" style="display:none">
+  <h2>账号激活 / 凭据重置（本人操作）</h2>
+  <div id="ivInfo" class="hint"></div>
+  <input id="ivPass" type="password" placeholder="新登录密码（至少8位，本人自设）">
+  <input id="ivOp" type="password" placeholder="操作密码（至少8位，用于重要操作二次认证）">
+  <button onclick="acceptInvite()">本人确认并设置</button>
+  <div id="ivMsg" class="msg"></div>
+</div>
+
+<div id="mainView" style="display:none">
+  <nav id="tabs"></nav>
+  <nav id="subtabs" class="sub" hidden></nav>
+  <div id="tabBody"></div>
+</div>
+
+<div id="modal" style="display:none"><div class="modal-inner">
+  <div class="modal-head"><b id="modalTitle"></b><button class="ghost" onclick="closeModal()">×</button></div>
+  <div id="modalBody"></div>
+</div></div>
+
+<script src="app.js"></script>
+</body>
+</html>

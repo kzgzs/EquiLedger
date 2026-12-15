@@ -5,49 +5,120 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>玄铁栈道 EquiLedger · 企业智能计算治理系统</title>
+<meta name="description" content="权力有依据、重大事项有决议、执行有记录、资金有账目、文件有签署、历史可追溯的企业治理与综合经营管理平台。">
 <link rel="stylesheet" href="style.css">
+<style>
+.lp-hero{max-width:1080px;margin:0 auto;padding:64px 24px 32px;text-align:center}
+.lp-hero h1{font-size:34px;line-height:1.3;margin:14px 0 10px}
+.lp-hero p.sub{color:var(--dim);font-size:15px;max-width:720px;margin:0 auto 22px}
+.lp-cta{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.lp-cta a{display:inline-block;background:var(--acc);color:#fff;text-decoration:none;border-radius:8px;padding:10px 26px;font-size:15px}
+.lp-cta a.ghost{background:transparent;border:1px solid var(--line);color:var(--dim)}
+.lp-sec{max-width:1080px;margin:0 auto;padding:26px 24px}
+.lp-sec h2{font-size:20px;text-align:center;margin-bottom:6px}
+.lp-sec p.lead{color:var(--dim);text-align:center;font-size:13px;margin-bottom:16px}
+.lp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.lp-grid .card b{display:block;font-size:15px;margin-bottom:6px;color:var(--txt)}
+.lp-grid .card p{font-size:13px;color:var(--dim)}
+.lp-band{background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:26px 0}
+.lp-foot{max-width:1080px;margin:0 auto;padding:22px 24px 40px;color:var(--dim);font-size:12px;text-align:center}
+.lp-menu{position:absolute;right:24px;top:56px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;z-index:50;width:250px}
+.lp-menu div{cursor:pointer;padding:6px 8px;border-radius:6px;font-size:13px}
+.lp-menu div:hover{background:var(--th)}
+.lp-menu .d{color:var(--dim);font-size:11px}
+header{position:relative}
+</style>
 </head>
 <body>
 <header>
-  <div class="brand"><img src="/logo.png" alt="logo" class="brand-logo" onerror="this.style.display='none'"><b id="brandName">玄铁栈道</b> <span>EquiLedger</span><em>权力制衡 · 过程透明 · 责任追溯 · 自动核算 · 公平公正的企业统管智能系统</em></div>
+  <div class="brand"><img src="/logo.png" alt="logo" class="brand-logo" onerror="this.style.display='none'"><b>玄铁栈道</b> <span>EquiLedger</span><em>企业智能计算治理系统</em></div>
   <div class="head-right">
-    <button class="ghost" onclick="showDev()">关于/开发者</button>
-    <button class="ghost" onclick="showSponsor()">赞助开发</button>
-    <button id="themeBtn" class="ghost theme-btn" onclick="toggleTheme()" title="切换明暗模式">☀️</button>
-    <span id="licChip"></span>
-    <div id="userBox"></div>
+    <button class="ghost theme-btn" onclick="lpStyleMenu()" title="界面风格">🎨</button>
+    <button id="themeBtn" class="ghost theme-btn" onclick="lpTheme()" title="切换明暗模式">☀️</button>
+    <a href="/app.html" style="text-decoration:none"><button>登录</button></a>
   </div>
+  <div id="lpMenu" class="lp-menu" hidden></div>
 </header>
 
-<div id="authView" class="panel narrow">
-  <h2>登录</h2>
-  <input id="loginUser" placeholder="用户名">
-  <input id="loginPass" type="password" placeholder="密码">
-  <div class="row"><span id="capImg"></span><input id="capText" placeholder="验证码" style="width:90px"><button type="button" class="ghost" onclick="loadCaptcha()">刷新</button></div>
-  <button onclick="login()">登录</button>
-  <div id="authMsg" class="msg"></div>
-  <p class="hint"><button type="button" class="ghost" onclick="showEmergency()">紧急接管申请（操作员失联/重病/失能/去世）</button></p>
-</div>
-<div id="inviteView" class="panel narrow" style="display:none">
-  <h2>账号激活 / 凭据重置（本人操作）</h2>
-  <div id="ivInfo" class="hint"></div>
-  <input id="ivPass" type="password" placeholder="新登录密码（至少8位，本人自设）">
-  <input id="ivOp" type="password" placeholder="操作密码（至少8位，用于重要操作二次认证）">
-  <button onclick="acceptInvite()">本人确认并设置</button>
-  <div id="ivMsg" class="msg"></div>
+<div class="lp-hero">
+  <h1>把公司装进一条<b style="color:var(--acc)">不可篡改</b>的账链</h1>
+  <p class="sub">权力有依据 · 重大事项有决议 · 执行有记录 · 资金有账目 · 文件有签署 · 历史可追溯。<br>股权治理、财务会计、税务合规、ERP、采购销售、采集互联、集团看穿——一套系统统管，逐笔可验真。</p>
+  <div class="lp-cta"><a href="/app.html">登录系统</a><a class="ghost" href="/app.html">首次使用 · 公司设立向导</a></div>
+  <p class="hint" style="margin-top:14px">一人有限责任公司 / 个人独资企业 / 个体工商户 / 合伙 / 股份 / 外商投资 / 分支机构，八类主体差异化治理模板。</p>
 </div>
 
-<div id="mainView" style="display:none">
-  <nav id="tabs"></nav>
-  <nav id="subtabs" class="sub" hidden></nav>
-  <div id="tabBody"></div>
+<div class="lp-sec">
+  <h2>六大信任支柱</h2>
+  <p class="lead">不是又一个记账软件：每一笔业务背后都有权力来源与责任留痕。</p>
+  <div class="lp-grid">
+    <div class="card"><b>权力有依据</b><p>单一授权操作员＋角色授权矩阵；员工与部门主管无登录入口，入股须经董事/股东线上决议。</p></div>
+    <div class="card"><b>重大事项有决议</b><p>三会表决、关联回避、决议一次性消费；无决议的执行被守卫当场拒绝并告警入链。</p></div>
+    <div class="card"><b>执行有记录</b><p>事件溯源＋哈希链＋签名；影响清单自动传播，不可挑选、不可事后补改。</p></div>
+    <div class="card"><b>资金有账目</b><p>凭证→账簿→三大报表→试算平衡→结账闸；银行流水自动匹配，价税分离按纳税人身份双引擎。</p></div>
+    <div class="card"><b>文件有签署</b><p>手写签名/数字指印/印章电子签章/Passkey 四路线；正式文件锁定，签署断言入链可离线复验。</p></div>
+    <div class="card"><b>历史可追溯</b><p>全量重放验真逐表比对误差 0.00；证据包导出、恢复演练、十年数据可带走。</p></div>
+  </div>
 </div>
 
-<div id="modal" style="display:none"><div class="modal-inner">
-  <div class="modal-head"><b id="modalTitle"></b><button class="ghost" onclick="closeModal()">×</button></div>
-  <div id="modalBody"></div>
+<div class="lp-band"><div class="lp-sec">
+  <h2>九大业务域</h2>
+  <p class="lead">治理 · 股权 · 财务 · 税务 · 人事 · 合同 · 资源 · 采购销售 · 集团与采集</p>
+  <div class="lp-grid">
+    <div class="card"><b>股权与分红</b><p>认缴/实缴/转让/退股/质押硬闸/增资扩股/员工持股五形式分离；百分比与绝对值双模式由决议规定。</p></div>
+    <div class="card"><b>财务与税务</b><p>增值税法 2026 基线：小规模起征点月/季口径、一般纳税人销项进项留抵；附加地区三档＋减半；捐赠扣除、政策版本管道、合规日历。</p></div>
+    <div class="card"><b>人事与薪酬</b><p>全员实名档案、劳动合同/劳务协议分流、五险一金与个税累计预扣、发放回单闭环。</p></div>
+    <div class="card"><b>合同全生命周期</b><p>签署/履约里程碑/续签/归档/私密查阅闸；无效条款守卫（放弃社保、背靠背等）。</p></div>
+    <div class="card"><b>ERP 第四体系</b><p>固资折旧、库存移动加权、设备产能、生产 BOM 领料完工、MRP 净需求。</p></div>
+    <div class="card"><b>采购到付款</b><p>申请→决议→下单→交货→验收→付款八步贯通，超付/未验收付款当场拦截。</p></div>
+    <div class="card"><b>销售到收款</b><p>订单确认随单出库结转成本、回款超收拦截、客户供应商往来账龄。</p></div>
+    <div class="card"><b>集团递归看穿</b><p>顶层→控股→子公司只读快照逐层下拉，凭证不出服务端；合并工作底稿七类抵消。</p></div>
+    <div class="card"><b>采集与互联</b><p>五部门扫码自动化、断网补传、OCR 票据、三平台群通知、第三方只读 API 预留。</p></div>
+  </div>
 </div></div>
 
-<script src="app.js"></script>
+<div class="lp-sec">
+  <h2>诚实边界</h2>
+  <p class="lead">能做什么、不承诺什么，写进产品而不是宣传话术。</p>
+  <div class="lp-grid">
+    <div class="card"><b>不承诺</b><p>全自动开票申报、司法效力签章、即插即用全设备、替代金蝶用友的全功能 ERP。</p></div>
+    <div class="card"><b>做得到</b><p>配置驱动接入税务数字账户/签章/OCR 服务商＋全程入链＋确定性计算＋法定期限提醒；未接凭证时提供登记＋原文件导入＋查验指引模式。</p></div>
+    <div class="card"><b>可验真</b><p>任何时点全量重放：哈希链连续、签名有效、投影与事件流逐表一致；被直改的投影会被发现并由操作员显式修复。</p></div>
+  </div>
+</div>
+
+<div class="lp-sec" style="text-align:center">
+  <h2>现在开始</h2>
+  <p class="lead">浏览器打开即用，本地 Docker 一键部署；数据在自己服务器，十年可带走。</p>
+  <div class="lp-cta"><a href="/app.html">登录 / 设立公司</a></div>
+</div>
+
+<div class="lp-foot">玄铁栈道 EquiLedger · 开发者 XTZDDJ · 微信 XTZDDJ · QQ 248197309 / 68822685 · admin@djkz.top<br>商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。</div>
+
+<script>
+const LP_STYLES = [['','玄铁默认','墨青底·松绿主色'],['stripe','Stripe 紫韵','紫渐变·轻字重'],['vercel','Vercel 极简','黑白精度'],['apple','Apple 留白','高级留白'],['anthropic','Anthropic 暖纸','暖纸·陶土·衬线'],['volt','VoltAgent 夜翠','void黑·翡翠'],['airbnb','Airbnb 暖珊瑚','暖珊瑚·圆角']];
+function lpTheme() {
+  const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t; localStorage.setItem('equi_theme', t);
+  document.getElementById('themeBtn').textContent = t === 'light' ? '🌙' : '☀️';
+}
+function lpStyle(s) {
+  if (s) document.documentElement.dataset.style = s; else delete document.documentElement.dataset.style;
+  localStorage.setItem('equi_style', s || ''); document.getElementById('lpMenu').hidden = true;
+}
+function lpStyleMenu() {
+  const m = document.getElementById('lpMenu');
+  if (!m.hidden) { m.hidden = true; return; }
+  const cur = localStorage.getItem('equi_style') || '';
+  m.innerHTML = LP_STYLES.map(s => `<div onclick="lpStyle('${s[0]}')">${s[1]}${cur === s[0] ? ' ✓' : ''}<div class="d">${s[2]}</div></div>`).join('');
+  m.hidden = false;
+}
+(function () {
+  const t = localStorage.getItem('equi_theme') || 'dark';
+  document.documentElement.dataset.theme = t;
+  document.getElementById('themeBtn').textContent = t === 'light' ? '🌙' : '☀️';
+  const s = localStorage.getItem('equi_style') || '';
+  if (s) document.documentElement.dataset.style = s;
+})();
+</script>
 </body>
 </html>

@@ -50,6 +50,31 @@ pre{background:var(--input);border:1px solid var(--line);border-radius:6px;paddi
 .theme-btn{font-size:16px;padding:4px 10px;margin:0;line-height:1}
 :root[data-theme="light"] .panel,:root[data-theme="light"] .card{box-shadow:0 1px 3px rgba(0,0,0,.06)}
 
+/* ---------- 大咖风格体系（VoltAgent/awesome-design-md 气质移植；与明暗组合） ---------- */
+:root[data-style="stripe"]{--bg:#0a2540;--panel:#0f2e4e;--line:#24466b;--txt:#e6ebf1;--dim:#9fb3c8;--acc:#7a73ff;--blue:#0073e6;--input:#081f36;--th:#0c2a47;--deriv:#123a5f}
+:root[data-style="stripe"][data-theme="light"]{--bg:#f6f9fc;--panel:#ffffff;--line:#e3e8ee;--txt:#0a2540;--dim:#425466;--acc:#635bff;--blue:#0073e6;--input:#ffffff;--th:#f0f4f8;--deriv:#f5f3ff}
+:root[data-style="stripe"] body{font-family:Inter,"Microsoft YaHei",system-ui,sans-serif;font-weight:400}
+:root[data-style="stripe"] .brand,:root[data-style="stripe"] h2{font-weight:300;letter-spacing:.2px}
+:root[data-style="vercel"]{--bg:#000000;--panel:#0a0a0a;--line:#333333;--txt:#ededed;--dim:#888888;--acc:#0070f3;--blue:#0070f3;--input:#111111;--th:#111111;--deriv:#0a0a0a}
+:root[data-style="vercel"][data-theme="light"]{--bg:#ffffff;--panel:#fafafa;--line:#eaeaea;--txt:#171717;--dim:#666666;--acc:#0070f3;--blue:#0070f3;--input:#ffffff;--th:#f5f5f5;--deriv:#f0f7ff}
+:root[data-style="vercel"] body{font-family:Geist,Inter,"Microsoft YaHei",system-ui,sans-serif}
+:root[data-style="vercel"] .panel,:root[data-style="vercel"] button,:root[data-style="vercel"] input{border-radius:4px}
+:root[data-style="apple"]{--bg:#000000;--panel:#1d1d1f;--line:#424245;--txt:#f5f5f7;--dim:#86868b;--acc:#2997ff;--blue:#2997ff;--input:#161617;--th:#242426;--deriv:#1d1d1f}
+:root[data-style="apple"][data-theme="light"]{--bg:#ffffff;--panel:#f5f5f7;--line:#d2d2d7;--txt:#1d1d1f;--dim:#6e6e73;--acc:#0071e3;--blue:#0071e3;--input:#ffffff;--th:#ececf0;--deriv:#f0f7ff}
+:root[data-style="apple"] body{font-family:-apple-system,"SF Pro Text","Microsoft YaHei",system-ui,sans-serif}
+:root[data-style="apple"] .panel,:root[data-style="apple"] button{border-radius:12px}
+:root[data-style="anthropic"]{--bg:#1f1e1b;--panel:#2a2825;--line:#3f3c37;--txt:#ece9e2;--dim:#a8a294;--acc:#d97757;--blue:#6a9bcc;--input:#191815;--th:#242220;--deriv:#2a2825}
+:root[data-style="anthropic"][data-theme="light"]{--bg:#faf9f5;--panel:#ffffff;--line:#e8e4da;--txt:#1f1e1b;--dim:#6b675e;--acc:#c4553a;--blue:#4a7fa8;--input:#ffffff;--th:#f3f0e8;--deriv:#faf3ec}
+:root[data-style="anthropic"] body{font-family:Georgia,"Songti SC","Microsoft YaHei",serif}
+:root[data-style="anthropic"] h2,:root[data-style="anthropic"] .brand{font-family:Georgia,"Songti SC",serif}
+:root[data-style="volt"]{--bg:#050807;--panel:#0b120e;--line:#1d2a22;--txt:#e6f2ea;--dim:#7d9486;--acc:#10b981;--blue:#34d399;--input:#071009;--th:#0d1712;--deriv:#0b120e}
+:root[data-style="volt"][data-theme="light"]{--bg:#f2f7f4;--panel:#ffffff;--line:#d7e4dc;--txt:#10201a;--dim:#5c6f64;--acc:#059669;--blue:#0d9488;--input:#ffffff;--th:#eaf3ee;--deriv:#ecfdf5}
+:root[data-style="volt"] body{font-family:Consolas,"JetBrains Mono","Microsoft YaHei",monospace}
+:root[data-style="airbnb"]{--bg:#221f1f;--panel:#2b2727;--line:#453e3e;--txt:#f7f3f2;--dim:#a89f9c;--acc:#ff385c;--blue:#00a699;--input:#1d1a1a;--th:#262222;--deriv:#2b2727}
+:root[data-style="airbnb"][data-theme="light"]{--bg:#ffffff;--panel:#ffffff;--line:#ebebeb;--txt:#222222;--dim:#717171;--acc:#ff385c;--blue:#00a699;--input:#ffffff;--th:#f7f7f7;--deriv:#fff5f6}
+:root[data-style="airbnb"] body{font-family:Circular,"Microsoft YaHei",system-ui,sans-serif}
+:root[data-style="airbnb"] .panel,:root[data-style="airbnb"] button,:root[data-style="airbnb"] input,:root[data-style="airbnb"] .card{border-radius:12px}
+
 .setup-wide{max-width:1100px;margin:24px auto}
 .setup-wide label{display:block;font-size:12px;color:var(--dim);margin:6px 0 2px}
 #memberTable input,#wlTable input{min-width:90px}
