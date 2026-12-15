@@ -1,3 +1,6 @@
+-- 玄铁栈道 EquiLedger · 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
+-- 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
+
 -- 玄铁栈道 EquiLedger · 2.3.0 运行库幂等迁移（init.sql 仅首初始化执行；已运行实例用本脚本补建）
 -- 用法：docker exec -i equiledger-db psql -U equi -d equiledger < db/migrate-2.3.0.sql
 BEGIN;

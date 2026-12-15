@@ -1,3 +1,6 @@
+-- 玄铁栈道 EquiLedger · 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
+-- 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
+
 -- 2.3.1–2.3.4 运行库补建（与 init.sql 同源；新装库无需执行）
 BEGIN;
 CREATE TABLE IF NOT EXISTS proj.invoices (

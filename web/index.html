@@ -26,6 +26,9 @@
 .lp-menu div{cursor:pointer;padding:6px 8px;border-radius:6px;font-size:13px}
 .lp-menu div:hover{background:var(--th)}
 .lp-menu .d{color:var(--dim);font-size:11px}
+.lp-seg{display:flex;gap:6px;margin-bottom:8px}
+.lp-seg button{flex:1;margin:0;padding:7px 0;font-size:13px;background:transparent;border:1px solid var(--line);color:var(--dim);border-radius:6px;cursor:pointer}
+.lp-seg button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 header{position:relative}
 </style>
 </head>
@@ -33,9 +36,8 @@ header{position:relative}
 <header>
   <div class="brand"><img src="/logo.png" alt="logo" class="brand-logo" onerror="this.style.display='none'"><b>玄铁栈道</b> <span>EquiLedger</span><em>企业智能计算治理系统</em></div>
   <div class="head-right">
-    <button class="ghost theme-btn" onclick="lpStyleMenu()" title="界面风格">🎨</button>
-    <button id="themeBtn" class="ghost theme-btn" onclick="lpTheme()" title="切换明暗模式">☀️</button>
-    <a href="/app.html" style="text-decoration:none"><button>登录</button></a>
+    <button class="ghost theme-btn" onclick="lpStyleMenu()" title="界面风格与明暗（14 种观感）">🎨</button>
+    <a href="/app.html" style="text-decoration:none"><button id="lpLoginBtn">登录</button></a>
   </div>
   <div id="lpMenu" class="lp-menu" hidden></div>
 </header>
@@ -92,14 +94,12 @@ header{position:relative}
   <div class="lp-cta"><a href="/app.html">登录 / 设立公司</a></div>
 </div>
 
-<div class="lp-foot">玄铁栈道 EquiLedger · 开发者 XTZDDJ · 微信 XTZDDJ · QQ 248197309 / 68822685 · admin@djkz.top<br>商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。</div>
+<div class="lp-foot">玄铁栈道 EquiLedger <b data-ver></b> · 开发者 XTZDDJ · 微信 XTZDDJ · QQ 248197309 / 68822685 · admin@djkz.top<br>商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。</div>
 
 <script>
 const LP_STYLES = [['','玄铁默认','墨青底·松绿主色'],['stripe','Stripe 紫韵','紫渐变·轻字重'],['vercel','Vercel 极简','黑白精度'],['apple','Apple 留白','高级留白'],['anthropic','Anthropic 暖纸','暖纸·陶土·衬线'],['volt','VoltAgent 夜翠','void黑·翡翠'],['airbnb','Airbnb 暖珊瑚','暖珊瑚·圆角']];
-function lpTheme() {
-  const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = t; localStorage.setItem('equi_theme', t);
-  document.getElementById('themeBtn').textContent = t === 'light' ? '🌙' : '☀️';
+function lpPickTheme(t) {
+  document.documentElement.dataset.theme = t; localStorage.setItem('equi_theme', t); lpStyleMenu();
 }
 function lpStyle(s) {
   if (s) document.documentElement.dataset.style = s; else delete document.documentElement.dataset.style;
@@ -109,15 +109,21 @@ function lpStyleMenu() {
   const m = document.getElementById('lpMenu');
   if (!m.hidden) { m.hidden = true; return; }
   const cur = localStorage.getItem('equi_style') || '';
-  m.innerHTML = LP_STYLES.map(s => `<div onclick="lpStyle('${s[0]}')">${s[1]}${cur === s[0] ? ' ✓' : ''}<div class="d">${s[2]}</div></div>`).join('');
+  const th = document.documentElement.dataset.theme || 'dark';
+  const seg = '<div class="lp-seg"><button type="button" class="' + (th === 'light' ? 'on' : '') + '" onclick="lpPickTheme(\'light\')">☀️ 明亮</button><button type="button" class="' + (th === 'dark' ? 'on' : '') + '" onclick="lpPickTheme(\'dark\')">🌙 暗黑</button></div>';
+  m.innerHTML = seg + LP_STYLES.map(s => `<div onclick="lpStyle('${s[0]}')">${s[1]}${cur === s[0] ? ' ✓' : ''}<div class="d">${s[2]}</div></div>`).join('');
   m.hidden = false;
 }
 (function () {
   const t = localStorage.getItem('equi_theme') || 'dark';
   document.documentElement.dataset.theme = t;
-  document.getElementById('themeBtn').textContent = t === 'light' ? '🌙' : '☀️';
   const s = localStorage.getItem('equi_style') || '';
   if (s) document.documentElement.dataset.style = s;
+  // 已登录（本机存有登录令牌）时，右上角改为进入后台，不再显示“登录”
+  if (localStorage.getItem('equi_token')) document.getElementById('lpLoginBtn').textContent = '进入后台';
+  fetch('/api/version').then(r => r.json()).then(v => {
+    document.querySelectorAll('[data-ver]').forEach(el => { el.textContent = 'v' + (v.version || ''); });
+  }).catch(() => {});
 })();
 </script>
 </body>

@@ -6,14 +6,11 @@ let ME = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-// ---------- 明暗主题 ----------
+// ---------- 明暗主题（并入风格菜单，不再单独放按钮） ----------
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   localStorage.setItem('equi_theme', t);
-  const b = $('themeBtn');
-  if (b) { b.textContent = t === 'light' ? '🌙' : '☀️'; b.title = t === 'light' ? '切换到暗黑模式' : '切换到明亮模式'; }
 }
-function toggleTheme() { applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'); }
 applyTheme(localStorage.getItem('equi_theme') || 'dark');
 
 // ---------- 界面风格（参考 VoltAgent/awesome-design-md 大咖设计体系；与明暗组合） ----------
@@ -31,12 +28,29 @@ function applyStyle(s) {
   localStorage.setItem('equi_style', s || '');
 }
 function openStyleMenu() {
-  $('modalTitle').textContent = '界面风格（与明暗模式自由组合）';
-  $('modalBody').innerHTML = '<div class="cards">' + STYLES.map(s =>
-    `<div class="card" style="cursor:pointer" onclick="applyStyle('${s.id}');closeModal()"><div class="k">${esc(s.name)}${(localStorage.getItem('equi_style') || '') === s.id ? ' ✓' : ''}</div><div class="hint">${esc(s.desc)}</div></div>`).join('') + '</div><p class="hint">风格取自 VoltAgent/awesome-design-md 收录的品牌设计体系配色/字族/圆角气质；明暗按钮独立切换，组合共 14 种观感。选择仅存本机浏览器。</p>';
+  const curStyle = localStorage.getItem('equi_style') || '';
+  const curTheme = document.documentElement.dataset.theme || 'dark';
+  $('modalTitle').textContent = '界面风格与明暗（共 14 种观感）';
+  $('modalBody').innerHTML =
+    '<div class="theme-seg">' +
+      `<button type="button" class="${curTheme === 'light' ? 'on' : ''}" onclick="pickTheme('light')">☀️ 明亮模式</button>` +
+      `<button type="button" class="${curTheme === 'dark' ? 'on' : ''}" onclick="pickTheme('dark')">🌙 暗黑模式</button>` +
+    '</div><div class="cards">' + STYLES.map(s =>
+    `<div class="card" style="cursor:pointer" onclick="applyStyle('${s.id}');closeModal()"><div class="k">${esc(s.name)}${curStyle === s.id ? ' ✓' : ''}</div><div class="hint">${esc(s.desc)}</div></div>`).join('') + '</div><p class="hint">先在上面选明亮或暗黑，再点喜欢的风格卡片；7 套风格 × 2 种明暗共 14 种观感，选择只存在本机浏览器，换电脑不影响系统数据。</p>';
   $('modal').style.display = 'flex';
 }
+function pickTheme(t) { applyTheme(t); openStyleMenu(); }
 applyStyle(localStorage.getItem('equi_style') || '');
+
+// ---------- 版本号：以后端 /api/version 为唯一来源 ----------
+let EQU_VERSION = '';
+async function loadVersion() {
+  try {
+    const r = await fetch('/api/version').then(x => x.json());
+    EQU_VERSION = r.version || '';
+    document.querySelectorAll('[data-ver]').forEach(el => { el.textContent = 'v' + EQU_VERSION; });
+  } catch (e) { /* 版本号不影响主功能，取不到就留空 */ }
+}
 
 async function api(path, method = 'GET', body) {
   const opt = { method, headers: { 'Authorization': 'Bearer ' + TOKEN } };
@@ -175,7 +189,7 @@ fetch('/api/setup-status').then(r => r.json()).then(s => {
   $('authView').insertBefore(entry, $('authMsg'));
   const sc = document.createElement('script'); sc.src = '/wizard.js'; document.body.appendChild(sc);
 }).catch(() => { });
-loadCaptcha(); initInvite();
+loadCaptcha(); initInvite(); loadVersion();
 // 登录页回车=提交登录（不再触发刷新验证码）
 ['loginUser', 'loginPass', 'capText'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); login(); } }));
 
@@ -1140,7 +1154,7 @@ async function estimateCreditRefund(period) {
 const DEVELOPER = { name: 'XTZDDJ', wechat: 'XTZDDJ', qq: '248197309 / 68822685', email: 'admin@djkz.top', qr: '/dev-wechat-qr.png' };
 function showDev() {
   $('modalTitle').textContent = '关于 / 开发者';
-  $('modalBody').innerHTML = `<p>玄铁栈道 EquiLedger · 企业智能计算治理系统</p>
+  $('modalBody').innerHTML = `<p>玄铁栈道 EquiLedger · 企业智能计算治理系统 <b data-ver>v${esc(EQU_VERSION)}</b></p>
     <p>开发者：<b>${esc(DEVELOPER.name)}</b></p>
     <p>微信：<button class="ghost" onclick="showWechatQR()">${esc(DEVELOPER.wechat)}（点击显示二维码）</button></p>
     <p>QQ：${esc(DEVELOPER.qq)}</p>

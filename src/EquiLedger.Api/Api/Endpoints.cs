@@ -1844,6 +1844,14 @@ public static class Endpoints
 
         app.MapGet("/api/health", () => Results.Json(new { ok = true, service = "EquiLedger", time = DateTime.UtcNow }));
 
+        // ---------- 版本号（公开，免登录）：界面页脚与关于弹窗的唯一版本来源 ----------
+        app.MapGet("/api/version", () => Results.Json(new
+        {
+            version = Core.BuildInfo.Version,
+            product = Core.BuildInfo.Product,
+            fullName = Core.BuildInfo.FullName
+        }));
+
         // ---------- 设立状态（公开）：已设立则前端不再显示设立向导 ----------
         app.MapGet("/api/setup-status", async () =>
         {

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 玄铁栈道 EquiLedger · 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
+# 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
 # 玄铁栈道 EquiLedger · 1.8.0 备份恢复演练（容灾验收）
 # 用途：取最新加密备份 → 校验 SHA-256 → 解密解包 → pg_restore 到临时演练库 → 核对事件数/链头/附件 → 销毁演练库。
 # 环境变量：EQUI_BACKUP_PASSPHRASE 必填（与备份同口令，独立保管）；BACKUP_DIR 默认 /backup。

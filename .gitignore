@@ -1,3 +1,6 @@
+# 玄铁栈道 EquiLedger · 版权所有 (c) 2026 XTZDDJ · 微信 XTZDDJ · QQ 248197309/68822685 · admin@djkz.top
+# 商业授权条件：保留本署名。移除/篡改署名即授权终止并构成侵权。
+
 bin/
 obj/
 backups/
@@ -8,7 +11,6 @@ node_modules/dist/
 
 # 本地文档，不入仓库（用户要求）
 大白话操作教程.md
-服务器配置教程.md
 企业智能计算治理系统项目策划书.md
 唯一全面操作教程.md
 系统估计价值分析.md
@@ -18,3 +20,4 @@ license-os/
 授权矩阵.md
 股份制度全景.md
 集团架构说明.md
+# 部署教程（宝塔Docker / 宝塔非Docker）入仓库，随发布包分发
